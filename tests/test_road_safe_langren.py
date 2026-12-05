@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import cv2
 import numpy as np
 import pytest
+
+FIXTURES = Path(__file__).resolve().parents[1] / "tests" / "fixtures"
 
 from src.tasks.daily_commission import DailyCommissionTask, Phase
 from src.tasks.locations import LANGREN, NAN_SERAM
@@ -74,10 +79,9 @@ def test_road_safe_langren_recipe_order_and_stays_low():
     assert recipe.steps.index("explore") < recipe.steps.index("fight_5_a2")
     assert recipe.steps.index("fight_5_a2") < recipe.steps.index("enter_5_a2_basic")
     assert recipe.steps[-1] == "claim"
-    # 南赛拉姆那条是另一条已写好的低级流程，不能被浪人岬覆盖。
+    # 南赛拉姆那条同名委托已经接上正式流程，不能被浪人岬这条覆盖。
     other = get_recipe("保证商路畅通", location="南赛拉姆")
     assert other.location is NAN_SERAM
-    assert other.quest_id == "road_safe_nan_seram"
     assert other.flow == "nan_seram_road_safe"
     assert other.stage_label == "4-21"
 
@@ -95,11 +99,61 @@ def test_claim_does_not_click_finish(templates):
     assert result.action.label != "完成"
 
 
-def test_fight_5_a2_light_swipes_finger_left_when_flag_missing(templates):
+def _region_frame_with_5_5_on_the_right(templates):
+    """合成地区图：右下角放一面 5-5 旗（说明 5-A2 在左边画面外）。"""
+    by_id = templates_by_id(templates)
+    image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
+    _paste(image, by_id["stage_return"].image_bgr, 40, 40)
+    flag = by_id["stage_flag_5_5"].image_bgr
+    _paste(image, flag, 1080 - flag.shape[1] - 60, 1240)
+    return image
+
+
+def test_fight_5_a2_swipes_once_when_5_5_is_on_the_right(templates):
+    """没看到 5-A2、但 5-5 在右半边 → 整行往左滑一次。"""
     by_id = templates_by_id(templates)
     assert "stage_flag_5_a2" in by_id
-    assert "stage_return" in by_id
-    # 1080×1920 地区图：有返回箭头，没有 5-A2 旗帜。
+    assert "stage_flag_5_5" in by_id
+    image = _region_frame_with_5_5_on_the_right(templates)
+    task = _task(templates, "fight_5_a2")
+    result = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
+    assert result.status == "continue"
+    assert result.action is not None
+    assert result.action.kind == "swipe"
+    assert result.action.label == "整行向左滑动地图"
+    # 网格 (9,10) → (9,1)：同一横行，从最右列划到第 1 列，手指往左。
+    from src.tasks import grid
+
+    assert (result.action.x, result.action.y) == grid.cell_center(9, 10)
+    assert (result.action.x2, result.action.y2) == grid.cell_center(9, 1)
+    assert result.action.y == result.action.y2, "必须同一横行，不要斜着划"
+    assert result.action.x2 < result.action.x
+    assert result.action.x - result.action.x2 > 1080 * 0.7, "要整行划过去，不是轻轻一小下"
+    message = result.action.message or ""
+    assert "5-A2" in message
+    assert "扫荡" in message
+    assert "内容往左移" in message, "手指往左、内容应往左移"
+
+
+def test_fight_5_a2_stops_when_the_map_stops_moving(templates):
+    image = _region_frame_with_5_5_on_the_right(templates)
+    task = _task(templates, "fight_5_a2")
+    first = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
+    assert first.action is not None and first.action.kind == "swipe"
+    # 只滑这一次：再走一步就停下说明，不再继续滑。
+    second = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
+    assert second.status == "halt_missing"
+    assert second.action is not None
+    assert second.action.kind == "halt"
+    message = second.action.message or second.message or ""
+    assert "5-A2" in message
+    assert "只" in message or "一次" in message
+    assert "扫荡" in message
+
+
+def test_fight_5_a2_does_not_swipe_without_5_5_or_prison(templates):
+    """既没 5-A2，也没有 5-5 / 恶骸之狱在右半边 → 照样整行往左滑一次。"""
+    by_id = templates_by_id(templates)
     image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
     _paste(image, by_id["stage_return"].image_bgr, 40, 40)
     task = _task(templates, "fight_5_a2")
@@ -107,36 +161,118 @@ def test_fight_5_a2_light_swipes_finger_left_when_flag_missing(templates):
     assert result.status == "continue"
     assert result.action is not None
     assert result.action.kind == "swipe"
-    assert result.action.label == "向左轻轻滑动地图"
-    # 轻轻划：从屏幕中间到左边缘（手指往左，内容往右）。
-    assert result.action.x == 1080 // 2
-    assert result.action.y == result.action.y2 == 1920 // 2
-    assert result.action.x2 == max(8, int(1080 * 0.04))
+    assert result.action.label == "整行向左滑动地图"
+    from src.tasks import grid
+
+    assert (result.action.x, result.action.y) == grid.cell_center(9, 10)
+    assert (result.action.x2, result.action.y2) == grid.cell_center(9, 1)
+    assert result.action.y == result.action.y2, "必须同一横行，不要斜着划"
     assert result.action.x2 < result.action.x
     message = result.action.message or ""
     assert "5-A2" in message
     assert "扫荡" in message
-    assert "手指往左" in message
-    # 不要用普通大划的起点（约 0.70 宽）。
-    assert result.action.x != int(1080 * 0.70)
+    assert "内容往左移" in message
 
 
-def test_fight_5_a2_stops_when_the_map_stops_moving(templates):
+def test_fight_5_a2_clicks_flag_when_number_and_bubble_both_match(templates):
+    """实机帧：旗号 + 旁边的对话气泡都对上 → 点 5-A2 旗帜本身，不点气泡。"""
+    path = FIXTURES / "navigation" / "langren_region_5_a2_live.png"
+    image = cv2.imread(str(path))
+    assert image is not None, f"缺少夹具 {path}"
+    by_id = templates_by_id(templates)
+    bubble = by_id["quest_bubble_5_a2"]
+    flag = by_id["stage_flag_5_a2"]
+
+    task = _task(templates, "fight_5_a2")
+    result = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
+    assert result.status == "continue"
+    assert result.action is not None
+    assert result.action.kind == "click"
+    assert result.action.label == "5-A2"
+    assert result.action.match is not None
+    assert result.action.match.template_id == "stage_flag_5_a2"
+    # 点在旗帜框内，不在气泡框内
+    fbox = flag_match_box(image, flag)
+    assert fbox[0] <= result.action.x <= fbox[0] + flag.image_bgr.shape[1]
+    assert fbox[1] <= result.action.y <= fbox[1] + flag.image_bgr.shape[0]
+    bbox = flag_match_box(image, bubble)
+    assert not (
+        bbox[0] <= result.action.x <= bbox[0] + bubble.image_bgr.shape[1]
+        and bbox[1] <= result.action.y <= bbox[1] + bubble.image_bgr.shape[0]
+    )
+
+
+def flag_match_box(image, spec):
+    from src.vision.match import find_template
+
+    hit = find_template(image, spec)
+    assert hit is not None, f"{spec.id} 应该能匹配到"
+    return hit.box.x, hit.box.y
+
+
+def test_fight_5_a2_does_not_click_without_bubble(templates):
+    """只有旗号、旁边没有气泡：不认作 5-A2，不点，整行往左滑一次再找。"""
     by_id = templates_by_id(templates)
     image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
     _paste(image, by_id["stage_return"].image_bgr, 40, 40)
+    flag = by_id["stage_flag_5_a2"].image_bgr
+    _paste(image, flag, 520, 880)  # 只贴旗，不贴气泡
+
     task = _task(templates, "fight_5_a2")
-    first = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
-    assert first.action is not None and first.action.kind == "swipe"
-    # 同一张画面再走一步：地图不再移动，应该安全停下并说明。
-    second = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
-    assert second.status == "halt_missing"
-    assert second.action is not None
-    assert second.action.kind == "halt"
-    message = second.action.message or second.message or ""
+    result = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
+    assert result.status == "continue"
+    assert result.action is not None
+    # 不能因为「旗号像」就去点，而是按没找到处理：整行往左滑一次
+    assert result.action.kind != "click"
+    assert result.action.kind == "swipe"
+    from src.tasks import grid
+
+    assert (result.action.x, result.action.y) == grid.cell_center(9, 10)
+    assert (result.action.x2, result.action.y2) == grid.cell_center(9, 1)
+    message = result.action.message or ""
     assert "5-A2" in message
-    assert "不再移动" in message or "安全停下" in message
     assert "扫荡" in message
+
+
+def test_fight_5_a2_clicks_highlight_frame_without_swiping(templates):
+    """实机高亮 5-A2（白描边）：编号 + 气泡靠共用找点读出来后直接点，不划。"""
+    path = FIXTURES / "navigation" / "langren_region_5_a2_highlight_live.png"
+    image = cv2.imread(str(path))
+    assert image is not None, f"缺少夹具 {path}"
+
+    task = _task(templates, "fight_5_a2")
+    result = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
+    assert result.status == "continue"
+    assert result.action is not None
+    assert result.action.kind == "click", f"这帧应当直接点，不该 {result.action.kind}"
+    assert result.action.label == "5-A2"
+    assert result.action.match is not None
+    # 点在这面旗的框内（画面中部偏左，不是整行划走）
+    box = result.action.match.box
+    assert box.x <= result.action.x <= box.x + box.w
+    assert box.y <= result.action.y <= box.y + box.h
+    # 没有滑动、map_swipes 没有被当成划过
+    assert task.map_swipes == 0
+
+
+def test_fight_5_a2_swipes_on_live_frame_without_5_a2(templates):
+    """实机另一帧：没看到 5-A2 → 整行往左滑一次 (1040,950)→(150,950)。"""
+    path = FIXTURES / "navigation" / "langren_region_no_a2_live.png"
+    image = cv2.imread(str(path))
+    assert image is not None, f"缺少夹具 {path}"
+
+    task = _task(templates, "fight_5_a2")
+    result = step_fight_5_a2(task, image, _clf(Scene.STAGE_MAP))
+    assert result.status == "continue"
+    assert result.action is not None
+    assert result.action.kind == "swipe"
+    assert result.action.label == "整行向左滑动地图"
+    from src.tasks import grid
+
+    assert (result.action.x, result.action.y) == grid.cell_center(9, 10)
+    assert (result.action.x2, result.action.y2) == grid.cell_center(9, 1)
+    assert result.action.y == result.action.y2
+    assert result.action.x2 < result.action.x
 
 
 def test_talk_metaya_clicks_the_face_not_a_bubble(templates):

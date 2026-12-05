@@ -93,6 +93,10 @@ TEMPLATE_SCALES = (
 # 默认尺度里先扫完这一组；若已有 ≥0.90 的命中就不再扫更冷门的尺度。
 FAST_SCALES = (1.00, 2.20, 2.25, 2.00, 0.45, 0.50, 0.40)
 
+# 默认尺度带：模板比画面上的目标略大或略小（约 0.8–1.2 倍）时也要能对上。
+# 模板自带 scales 时与这组取并集，不能用模板自己那几档把 1.0 以上的默认档挤掉。
+DEFAULT_SCALE_BAND = (1.00, 0.90, 1.10, 0.80, 1.20)
+
 # 游戏为约 9:16 竖屏。完整模拟器客户区应接近此比例；
 # 用户提供的部分截图是局部裁切，分类时不强制检查比例。
 PORTRAIT_ASPECT = 9 / 16  # width / height
@@ -144,4 +148,9 @@ ADB_SCREENCAP_REMOTE = "/sdcard/myrzx_screencap.png"
 LIVE_TIMEOUT_SEC = 900.0
 LIVE_STUCK_LIMIT = 4
 LIVE_UNKNOWN_RETRY = 5
+
+# 回放样本：实机循环把每步画面与规划判定存到项目下的 data/replay/，
+# 默认开启；设为 False 即关闭保存（不影响实际点击与停走逻辑）。
+REPLAY_RECORD_ENABLED = True
+REPLAY_DIR = PROJECT_ROOT / "data" / "replay"
 

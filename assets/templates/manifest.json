@@ -1,6 +1,30 @@
 {
   "templates": [
     {
+      "id": "dialog_bottom",
+      "file": "dialog_bottom.png",
+      "source": "shop_bottom.png",
+      "crop": [
+        700,
+        250,
+        1080,
+        400
+      ],
+      "scene": "STORY_DIALOG",
+      "role": "status",
+      "label": "对话底栏",
+      "click_target": false,
+      "threshold": 0.85,
+      "scales": [
+        1.0,
+        0.9,
+        0.8
+      ],
+      "notes": "共用「这是对话」判据：米色纸面锯齿底栏 + 右下「触摸继续」一带。商店对话（梅塔娅/梅姬塔）与普通剧情对话都用它；只裁底栏特征，不含对话正文。领奖/战斗胜利那种深棕面板 + 橙色分隔线的「触摸继续」对不上（实测约 0.3-0.4），不要拿 touch_continue / loot_touch 当对话底栏。",
+      "width": 380,
+      "height": 150
+    },
+    {
       "id": "world_aglaen",
       "file": "world_aglaen.png",
       "source": "01_world_allgreen.png",
@@ -106,7 +130,8 @@
       "click_target": true,
       "notes": "右下卡片标题。画面原文是「喳喳布林入侵」。点击目标取标题中心，暂不把整张卡片当作模板，以免人物立绘变化干扰。",
       "width": 142,
-      "height": 28
+      "height": 28,
+      "threshold": 0.85
     },
     {
       "id": "quest_detail_title",
@@ -176,9 +201,16 @@
       "role": "scene_marker",
       "label": "阿格莱恩独立王国首都",
       "click_target": false,
-      "notes": "完整城内图左上副标题。不用单独的「莉莉托斯」以免和「莉莉托斯近郊」混淆。02 裁切图可能看不到这行。",
+      "notes": "完整城内图左上副标题。不用单独的「莉莉托斯」以免和「莉莉托斯近郊」混淆。02 裁切图可能看不到这行。阈值 0.85、只在左上 65%×28% 的范围内找：利特利尔木牌右段 0.793 和浪人岬地区图 0.761 都是误命中。",
       "width": 216,
-      "height": 30
+      "height": 30,
+      "threshold": 0.85,
+      "roi": [
+        0.0,
+        0.0,
+        0.65,
+        0.28
+      ]
     },
     {
       "id": "city_explore",
@@ -1608,7 +1640,7 @@
       "role": "click_only",
       "label": "大地图",
       "click_target": true,
-      "threshold": 0.9,
+      "threshold": 0.85,
       "scales": [
         1.0,
         0.95,
@@ -1633,7 +1665,7 @@
       "role": "click_only",
       "label": "大地图",
       "click_target": true,
-      "threshold": 0.9,
+      "threshold": 0.85,
       "scales": [
         1.0,
         0.9,
@@ -1644,6 +1676,33 @@
       "notes": "另一帧城内「大地图」三个字。北赛拉姆那张紧裁在这帧上不到 0.9。和另外两张认到任一就点，不是某座城的专用流程。",
       "width": 240,
       "height": 72
+    },
+    {
+      "id": "city_world_map_text_grass",
+      "file": "city_world_map_text_grass.png",
+      "source": "tests/fixtures/navigation/city_litrile_live.png",
+      "crop": [
+        566,
+        1366,
+        762,
+        1440
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "大地图",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        1.0,
+        0.9,
+        0.95,
+        1.05,
+        1.1,
+        1.15
+      ],
+      "notes": "草地城（利特利尔牧场出门后那帧）的「大地图」三个字，紧裁只含字与描边，尽量不带地面和栅栏。实机那张原有三张模板最高只到 0.873，这张 1.000。和三张旧模板认到任一就点，不作场景标记。",
+      "width": 196,
+      "height": 74
     },
     {
       "id": "city_title_litrile",
@@ -1711,7 +1770,7 @@
       "role": "click_only",
       "label": "大地图",
       "click_target": true,
-      "threshold": 0.9,
+      "threshold": 0.85,
       "scales": [
         1.0,
         0.9,
@@ -2130,30 +2189,89 @@
     {
       "id": "npc_let_them_rest",
       "file": "npc_let_them_rest.png",
-      "source": "tests/fixtures/priority/face_qingrang_tamen_anshen.png",
+      "source": "tests/fixtures/let_them_rest/city_turandon_npc.png",
       "crop": [
-        4,
-        2,
-        76,
-        98
+        0,
+        1274,
+        150,
+        1436
       ],
       "scene": "CITY_TURANDON",
       "role": "click_only",
       "label": "城内委托人",
       "click_target": true,
-      "threshold": 0.9,
+      "threshold": 0.85,
       "scales": [
+        0.8,
+        0.9,
+        0.95,
         1.0,
-        1.5,
-        2.0,
-        2.2,
-        2.25,
-        2.5,
-        3.0
+        1.05,
+        1.1,
+        1.2,
+        1.3
       ],
-      "notes": "请让他们安息卡片左侧的红发、绿围巾头像，供城内协会门口点击。裁到肩膀以上，不含底部「紧急」角标（城里的立绘没有这个角标）。",
+      "notes": "离开图兰顿沙漠协会后，城里左下角「冒险者 / 年轻的冒险者」的头像。只裁脸和围巾，不含右侧对话气泡和底部名字牌。来自用户 2026-11-21 提供的图兰顿沙漠城内整屏，按宽度放大到 1080 后裁切。要点头像；对话气泡和名字牌只做辅助识别，不是点击目标。",
+      "width": 150,
+      "height": 162
+    },
+    {
+      "id": "quest_bubble_let_them_rest",
+      "file": "quest_bubble_let_them_rest.png",
+      "source": "tests/fixtures/let_them_rest/city_turandon_npc.png",
+      "crop": [
+        158,
+        1334,
+        230,
+        1410
+      ],
+      "scene": "CITY_TURANDON",
+      "role": "status",
+      "label": "对话气泡",
+      "click_target": false,
+      "threshold": 0.85,
+      "scales": [
+        0.8,
+        0.9,
+        0.95,
+        1.0,
+        1.05,
+        1.1,
+        1.2,
+        1.3
+      ],
+      "notes": "城里左下角冒险者头像右侧的三点对话气泡，只给「请让他们安息」确认这个人用，不是点击目标，也不加入共用气泡名单。来自用户 2026-11-21 提供的图兰顿沙漠城内整屏，按宽度放大到 1080 后裁切。",
       "width": 72,
-      "height": 96
+      "height": 76
+    },
+    {
+      "id": "name_let_them_rest",
+      "file": "name_let_them_rest.png",
+      "source": "tests/fixtures/let_them_rest/city_turandon_npc.png",
+      "crop": [
+        108,
+        1438,
+        258,
+        1522
+      ],
+      "scene": "CITY_TURANDON",
+      "role": "status",
+      "label": "冒险者 / 年轻的冒险者",
+      "click_target": false,
+      "threshold": 0.85,
+      "scales": [
+        0.8,
+        0.9,
+        0.95,
+        1.0,
+        1.05,
+        1.1,
+        1.2,
+        1.3
+      ],
+      "notes": "城里左下角头像下方的名字牌「冒险者 / 年轻的冒险者」，只给「请让他们安息」做辅助识别，不是点击目标。来自用户 2026-11-21 提供的图兰顿沙漠城内整屏，按宽度放大到 1080 后裁切。",
+      "width": 150,
+      "height": 84
     },
     {
       "id": "stage_node_3_20",
@@ -2432,14 +2550,15 @@
       "role": "click_target",
       "label": "5-5",
       "click_target": true,
-      "notes": "浪人岬地区的 5-5 龙骨滩：爪印旗、三星和「5-5」字样，不含右侧对话气泡。给「换换口味」进 5-5 用，不点气泡。默认视角往往看不见，要在地区图上平移直到看见再点。",
+      "notes": "浪人岬地区的 5-5 龙骨滩：爪印旗、三星和「5-5」字样，不含右侧对话气泡。给「换换口味」进 5-5 用，不点气泡。默认视角往往看不见，要在地区图上短距离平移直到看见再点。阈值 0.91：实机真 5-5 约 0.951，曾把右侧 5-9 以 0.899 误认，抬高阈值避免再点错。「恶骸之狱」只作辅助，对不上也可以点。",
       "width": 80,
       "height": 180,
       "scales": [
         1.0,
         0.9,
         0.8
-      ]
+      ],
+      "threshold": 0.91
     },
     {
       "id": "langren_evil_prison",
@@ -2463,7 +2582,7 @@
         1.05,
         1.1
       ],
-      "notes": "浪人岬地区图上的地下城入口「恶骸之狱」（黑洞、粉红触须和「←恶骸之狱」标签）。只作辅助识别，不要点这个入口。换换口味的 5-5 旗帜就在它的右边；看不见这个地标时，即使旗帜分很高也不能点，以免把 5-9 当成 5-5。用户 2026-11-20 提供的实机裁切，已放大到 1080×1920 尺度，不含右侧 5-5 旗帜。",
+      "notes": "浪人岬地区图上的地下城入口「恶骸之狱」（黑洞、粉红触须和「←恶骸之狱」标签）。只作辅助识别，不要点这个入口。换换口味的 5-5 旗帜就在它的右边；看见这个地标时，只点它紧挨着的右边那面旗，避免把远处的 5-9 当成 5-5。对不上也可以点已经对上阈值的 5-5 旗帜。用户 2026-11-20 提供的实机裁切，已放大到 1080×1920 尺度，不含右侧 5-5 旗帜。",
       "width": 415,
       "height": 310
     },
@@ -3171,19 +3290,19 @@
     {
       "id": "commission_road_blocker",
       "file": "commission_road_blocker.png",
-      "source": "excel-row3/A3-name.png",
+      "source": "tmp/capture_narben_board/01_narben_board.png（已拷成 tests/fixtures/narben_board_1080.png）",
       "crop": [
-        76,
-        6,
-        216,
-        31
+        724,
+        1068,
+        1016,
+        1118
       ],
       "scene": "COMMISSION_LIST",
       "role": "click_only",
       "label": "阻碍道路的家伙",
-      "width": 280,
+      "width": 292,
       "height": 50,
-      "notes": "纳尔本高级委托卡片标题「阻碍道路的家伙」（紫标题，卡面「紧急」、600 金币、20 紫水晶），只裁标题文字。来自用户表格第三行名称图（已缩小），按同类实机标题估 2.0 倍放大到 280×50，未经 1080×1920 实机截图验证。任务日志也复用这一行。",
+      "notes": "纳尔本高级委托卡片标题「阻碍道路的家伙」（紫标题条，卡面「紧急」、600 金币、20 紫水晶），只裁标题文字。来自 2026-12-04 实机 1080×1920 纳尔本委托面板（右下那张卡），已用该帧验证 1.000 @ (870,1075)。任务日志也复用这一行。",
       "click_target": true,
       "threshold": 0.85,
       "scales": [
@@ -3583,7 +3702,7 @@
       ],
       "width": 390,
       "height": 232,
-      "notes": "南赛拉姆地区图上的地标「地下遗迹」（遗迹入口和「地下遗迹→」标签）。只作辅助识别，不要点这个入口。收集维修材料的 4-2 旗帜在它左边；看不见这个地标时，即使旗帜分很高也不能点，以免把 4-1、4-3 或中间的 4-Z 当成 4-2。用户 2026-11-20 提供的南赛拉姆地区图（493×865），按宽度放大到 1080 后裁切，不含 4-2、4-1、4-3 旗帜和 4-Z。"
+      "notes": "南赛拉姆地区图上的地标「地下遗迹」（遗迹入口和「地下遗迹→」标签）。只作辅助识别，不要点这个入口。收集维修材料和保护维修工的 4-2 旗帜在它左边；地标对不上时，只要 4-2 旗帜过了自己的阈值也可以点。用户 2026-11-20 提供的南赛拉姆地区图（493×865），按宽度放大到 1080 后裁切，不含 4-2、4-1、4-3 旗帜和 4-Z。"
     },
     {
       "id": "stage_flag_4_2",
@@ -3612,7 +3731,7 @@
       ],
       "width": 123,
       "height": 149,
-      "notes": "南赛拉姆地区的 4-2：爪印旗、三星和「4-2」字样，不含对话气泡，也不含下方的 4-1、左边的 4-3 或中间的 4-Z。给「收集维修材料」用。必须先认出右边的「地下遗迹」，再点它左边带任务对话圈的旗帜。不要点气泡，不要点地下遗迹，不要点 4-1、4-3 或 4-Z，也不要点「扫荡」。来自用户 2026-11-20 提供的南赛拉姆地区图，按宽度放大到 1080 后裁切。"
+      "notes": "南赛拉姆地区的 4-2：爪印旗、三星和「4-2」字样，不含对话气泡，也不含下方的 4-1、左边的 4-3 或中间的 4-Z。给「收集维修材料」和「保护维修工」用。旗帜对上自己的阈值就点，右边的「地下遗迹」和任务对话圈只做辅助识别，对不上也可以点。不要点气泡，不要点地下遗迹，不要点 4-1、4-3 或 4-Z，也不要点「扫荡」。来自用户 2026-11-20 提供的南赛拉姆地区图，按宽度放大到 1080 后裁切。"
     },
     {
       "id": "stage_flag_4_1",
@@ -3675,12 +3794,12 @@
     {
       "id": "npc_repair_worker",
       "file": "npc_repair_worker.png",
-      "source": "excel-row5/C5-npc.png",
+      "source": "replay-20261130-211939-step-0019.png",
       "crop": [
         0,
-        0,
-        76,
-        76
+        1390,
+        240,
+        1590
       ],
       "scene": "STAGE_MAP",
       "role": "click_only",
@@ -3701,9 +3820,9 @@
         1.3,
         1.4
       ],
-      "width": 152,
-      "height": 152,
-      "notes": "4-2 选关页上的「维修工人 / 维修升降机的大叔」头像，去掉右侧对话气泡和底部名字牌。来自用户表格第五行裁切（已缩小），估 2.0 倍放大到 152×152，未经 1080×1920 选关页截图验证。点头像，不点气泡，也不要点「进入」或「扫荡」。这条委托要对话两次，每次都跳过剧情。"
+      "width": 240,
+      "height": 200,
+      "notes": "4-2 选关页上的「维修工人 / 维修升降机的大叔」头像，去掉右侧对话气泡和底部名字牌。来自 2026-11-30 实机 4-2 选关页截图，1080×1920 原尺寸裁切。点头像，不点气泡，也不要点「进入」或「扫荡」。这条委托要对话两次，每次都跳过剧情。"
     },
     {
       "id": "commission_slime_invasion",
@@ -3956,12 +4075,12 @@
     {
       "id": "npc_one_eyed_hunter",
       "file": "npc_one_eyed_hunter.png",
-      "source": "user-lianhu-bar.png",
+      "source": "replay-20261130-200233-step-0040.png",
       "crop": [
         0,
-        1288,
-        148,
-        1410
+        1220,
+        240,
+        1420
       ],
       "scene": null,
       "role": "click_only",
@@ -3978,8 +4097,8 @@
         1.2,
         1.3
       ],
-      "width": 148,
-      "height": 122,
+      "width": 240,
+      "height": 200,
       "notes": "酒馆里的「独眼猎人 / 强壮的雇佣猎人」头像，去掉右侧对话气泡和底部名字牌。来自用户 2026-11-20 莉安湖酒吧整屏，按宽度放大到 1080 后裁切。点头像，不点气泡，也不要点「驯养师」「兑换」「抽蛋」或「离开」。"
     },
     {
@@ -4014,12 +4133,12 @@
     {
       "id": "npc_hot_spring",
       "file": "npc_hot_spring.png",
-      "source": "user-lianhu-2-11-stage.png",
+      "source": "data/replay/20261203-192305-706253/step-0073.png",
       "crop": [
         0,
-        1528,
-        248,
-        1618
+        1508,
+        320,
+        1625
       ],
       "scene": "STAGE_MAP",
       "role": "click_only",
@@ -4028,17 +4147,15 @@
       "threshold": 0.85,
       "scales": [
         0.8,
+        0.85,
         0.9,
         0.95,
         1.0,
-        1.05,
-        1.1,
-        1.2,
-        1.3
+        1.05
       ],
-      "width": 248,
-      "height": 90,
-      "notes": "2-11 选关页左下的「温泉 / 热气腾腾的温泉」，含泉水和名称，去掉上方对话气泡。来自用户 2026-11-20 提供的 2-11 选关页整屏，按宽度放大到 1080 后裁切。点温泉，不点气泡，也不要点「进入」「扫荡」「战阵」或「离开」。"
+      "width": 320,
+      "height": 117,
+      "notes": "2-11 选关页左下的「温泉 / 热气腾腾的温泉」，含紧邻泉水和两行名字，不含上方会飘动的对话气泡。来自 2026-12-03 实机 1080×1920 回放 step-0073.png，已用这帧验证（1.000 @ (160,1566)）；无温泉的 2-11 选关页最高只有 0.498，不会误点。点温泉，不点气泡，也不要点「进入」「扫荡」「战阵」或「离开」。 温泉图标有呼吸缩放：19:23 与 20:43 两帧相差约 0.85 倍，scales 覆盖 0.80~1.05。"
     },
     {
       "id": "stage_flag_2_11",
@@ -4221,12 +4338,12 @@
     {
       "id": "npc_mejita",
       "file": "npc_mejita.png",
-      "source": "user-gold-shop.png",
+      "source": "replay-20261130-213554-step-0012.png",
       "crop": [
-        540,
-        260,
-        875,
-        700
+        51,
+        1298,
+        153,
+        1434
       ],
       "scene": null,
       "role": "click_only",
@@ -4243,9 +4360,9 @@
         1.2,
         1.3
       ],
-      "width": 335,
-      "height": 440,
-      "notes": "南赛拉姆商店里的「梅姬塔 / 商店的老板娘」头像，去掉「购买全部」「购买」和底部名字牌。来自用户 2026-11-20 提供的金币商店对话整屏，按宽度放大到 1080 后裁切。点头像，不点气泡，也不要点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」。"
+      "width": 102,
+      "height": 136,
+      "notes": "南赛拉姆商店里的「梅姬塔 / 商店的老板娘」头像，去掉「购买全部」「购买」和底部名字牌。来自 2026-11-30 实机商店截图左下角小头像，1080×1920 原尺寸裁切。点头像，不点气泡，也不要点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」。"
     },
     {
       "id": "stage_flag_4_21",
@@ -4523,12 +4640,12 @@
     {
       "id": "npc_trapped_companion",
       "file": "npc_trapped_companion.png",
-      "source": "excel-row10/C10-npc.png",
+      "source": "data/replay/20261202-111507-860677/step-0081.png",
       "crop": [
-        6,
         0,
-        86,
-        78
+        1268,
+        175,
+        1436
       ],
       "scene": null,
       "role": "click_only",
@@ -4536,22 +4653,15 @@
       "click_target": true,
       "threshold": 0.85,
       "scales": [
-        0.7,
-        0.8,
-        0.85,
         0.9,
         0.95,
         1.0,
         1.05,
-        1.1,
-        1.15,
-        1.2,
-        1.3,
-        1.4
+        1.1
       ],
-      "width": 160,
-      "height": 156,
-      "notes": "离开利特利尔协会后，城里协会外的「冒险者 / 年轻的冒险者」头像，去掉右侧对话气泡和底部名字牌。来自用户表格第十行（第九个任务）头像图（已缩小），估 2.0 倍放大，未经 1080×1920 城里整屏验证。点头像，不点气泡。scene 留空：利特利尔城内没有对应的 Scene。和「制作药物」里同名的冒险者不是同一张裁切，不要改那条。"
+      "width": 175,
+      "height": 168,
+      "notes": "离开利特利尔协会后，城里左下角「冒险者 / 年轻的冒险者」的头像。只裁脸和围巾，不含右侧三点气泡和底部名字牌。来自 2026-12-02 利特利尔大区实机 1080×1920 回放 step-0081.png，已用这帧验证（约 1.0）。点头像，不点气泡。scene 留空：利特利尔城内没有对应的 Scene。和「制作药物」里同名的冒险者不是同一张裁切，不要改那条。"
     },
     {
       "id": "stage_flag_8_b4",
@@ -4670,6 +4780,35 @@
       "notes": "利特利尔大区 8-B4 左边的 8-C1 旗帜，只用来避免误点，不是点击目标。「受困的同伴」不要点 8-C1。来自用户 2026-11-20 利特利尔大区地区图，按宽度放大到 1080 后裁切。"
     },
     {
+      "id": "stage_flag_8_c2",
+      "file": "stage_flag_8_c2.png",
+      "source": "live-find-8-b4-default-2026-11-21.png",
+      "crop": [
+        381,
+        1466,
+        495,
+        1660
+      ],
+      "scene": "STAGE_MAP",
+      "role": "status",
+      "label": "8-C2",
+      "click_target": false,
+      "threshold": 0.85,
+      "scales": [
+        0.8,
+        0.9,
+        0.95,
+        1.0,
+        1.05,
+        1.1,
+        1.2,
+        1.3
+      ],
+      "width": 114,
+      "height": 194,
+      "notes": "利特利尔大区默认视角左下角的 8-C2 旗帜，只用来避免把 8-C2 当成 8-B4 误点，不是点击目标。「受困的同伴」不要点 8-C2。来自 2026-11-21 实机默认地区图（1080×1920）。"
+    },
+    {
       "id": "litril_b4_tower",
       "file": "litril_b4_tower.png",
       "source": "user-litril-region.png",
@@ -4763,6 +4902,1026 @@
       "width": 284,
       "height": 268,
       "notes": "8-B4 选关页的「初步探索」节点：草地、树桩、星星和「初步探索」文字，不含上方对话气泡和橙色箭头。来自用户表格第十行（第九个任务）裁切（已缩小），估 2.0 倍放大，未经 1080×1920 选关页整屏验证。点星星和节点，不点气泡，也不要点「扫荡」。出现「进入」再点「进入」。不要改点深入或完全探索。role 用 click_only，避免当成地区图场景标记。"
+    },
+    {
+      "id": "quest_bubble_5_5",
+      "file": "quest_bubble_5_5.png",
+      "source": "assets/reference/live/langren_live_5_5_with_bubble.png",
+      "crop": [
+        148,
+        1248,
+        208,
+        1310
+      ],
+      "scene": "STAGE_MAP",
+      "role": "quest_bubble",
+      "label": "任务对话圈",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        0.8,
+        0.9,
+        1.0,
+        1.1,
+        1.2
+      ],
+      "width": 60,
+      "height": 62,
+      "notes": "换换口味 5-5 旁边的三点对话圈。来自 2026-11-28 用户实机浪人岬整屏，按原尺寸裁切。已有的 quest_bubble、quest_bubble_map 以及其他带气泡模板都保留并继续使用，本条不替换它们。不是点击目标。"
+    },
+    {
+      "id": "quest_bubble_5_a2",
+      "file": "quest_bubble_5_a2.png",
+      "source": "tests/fixtures/navigation/langren_region_5_a2_live.png",
+      "crop": [
+        632,
+        906,
+        714,
+        984
+      ],
+      "scene": "STAGE_MAP",
+      "role": "status",
+      "label": "任务对话圈",
+      "click_target": false,
+      "threshold": 0.85,
+      "scales": [
+        0.8,
+        0.9,
+        1.0,
+        1.1,
+        1.2
+      ],
+      "notes": "浪人岬地区图上 5-A2 旗帜右侧的三点对话气泡。2026-11-28 实机从地区图整行横滑一次后截屏，原尺寸裁出。只给「保证商路畅通」（浪人岬）确认 5-A2 用：旗号和气泡都对上才点旗帜；不点气泡，也不作场景标记。",
+      "width": 82,
+      "height": 78
+    },
+    {
+      "id": "ranch_chu_men",
+      "file": "ranch_chu_men.png",
+      "source": "tests/fixtures/navigation/ranch_home.png",
+      "crop": [
+        800,
+        1832,
+        980,
+        1908
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "出门",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0,
+        0.9,
+        0.95,
+        1.05,
+        1.1
+      ],
+      "notes": "牧场底栏右下「出门」。开始日常时人还在牧场，就点它离开，再退回大地图。不要点「培育室」「管理」或「战阵」。来自 2026-11-28 实机 1080×1920 截图。",
+      "width": 180,
+      "height": 76
+    },
+    {
+      "id": "ranch_pei_yu_shi",
+      "file": "ranch_pei_yu_shi.png",
+      "source": "tests/fixtures/navigation/ranch_home.png",
+      "crop": [
+        88,
+        1832,
+        422,
+        1908
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "培育室",
+      "click_target": false,
+      "threshold": 0.9,
+      "scales": [
+        1.0,
+        0.9,
+        0.95,
+        1.05,
+        1.1
+      ],
+      "notes": "牧场底栏左下「培育室」，只用来确认当前在牧场，不是点击目标。和「出门」同时认到才点「出门」。不要点「培育室」「管理」或「战阵」。来自 2026-11-28 实机 1080×1920 截图。",
+      "width": 334,
+      "height": 76
+    },
+    {
+      "id": "forest_castle",
+      "file": "forest_castle.png",
+      "source": "weekly-castle-user-view.png",
+      "crop": [
+        600,
+        1165,
+        925,
+        1495
+      ],
+      "scene": "STAGE_MAP",
+      "role": "click_only",
+      "label": "林中古堡",
+      "click_target": true,
+      "click_offset": [
+        55,
+        126
+      ],
+      "threshold": 0.85,
+      "scales": [
+        1.0
+      ],
+      "notes": "浪人岬地区图右下的古堡图加「← 林中古堡」文字，裁完整。点击偏移落在文字上（模板中心 +55,+126）。周常林中古堡进入用，来自 2026-11-28 实机 1080×1920 截图。不点「矿洞」「探索队」。",
+      "width": 325,
+      "height": 330
+    },
+    {
+      "id": "castle_torch_right",
+      "file": "castle_torch_right.png",
+      "source": "data/replay/20261129-113017-392957/step-0007.png",
+      "crop": [
+        840,
+        465,
+        935,
+        630
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "火把",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        1.0
+      ],
+      "notes": "林中古堡每层墙上都有火把。只用来把落在火把上的找怪候选去掉，不用来认怪。右墙（1 层）那只。",
+      "width": 95,
+      "height": 165
+    },
+    {
+      "id": "castle_torch_left",
+      "file": "castle_torch_left.png",
+      "source": "data/replay/20261129-113017-392957/step-0007.png",
+      "crop": [
+        145,
+        1085,
+        235,
+        1255
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "火把",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        1.0
+      ],
+      "notes": "林中古堡每层墙上都有火把。只用来把落在火把上的找怪候选去掉，不用来认怪。左墙（2 层）那只。",
+      "width": 90,
+      "height": 170
+    },
+    {
+      "id": "castle_chest",
+      "file": "castle_chest.png",
+      "source": "ai-handoff/done/castle-chest-1-popup.png",
+      "crop": [
+        300,
+        830,
+        420,
+        890
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "宝箱",
+      "click_target": false,
+      "threshold": 0.78,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡层内的普通宝箱（不是怪）。本层怪打够后点它：弹「开采」就点开采进战斗，直接「获得物品」就关掉。只认普通箱子，不找隐藏箱子。",
+      "width": 120,
+      "height": 60
+    },
+    {
+      "id": "castle_chest_blue",
+      "file": "castle_chest_blue.png",
+      "source": "ai-handoff/done/castle-run2-pre.png",
+      "crop": [
+        760,
+        1200,
+        840,
+        1260
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "蓝宝箱",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡层内的蓝宝箱（8 层那只，普通箱子的另一种外观，不是怪）。和 castle_chest 一起认，同样只认当前层名下面的。",
+      "width": 80,
+      "height": 60
+    },
+    {
+      "id": "castle_chest_red",
+      "file": "castle_chest_red.png",
+      "source": "ai-handoff/done/castle-run8-01.png",
+      "crop": [
+        495,
+        1318,
+        645,
+        1433
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "红宝箱",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡层内的红宝箱（12 层那只，直接领取）。和 castle_chest、castle_chest_blue 一起认。",
+      "width": 150,
+      "height": 115
+    },
+    {
+      "id": "castle_succubus",
+      "file": "castle_succubus.png",
+      "source": "ai-handoff/done/castle-run8-01.png",
+      "crop": [
+        355,
+        595,
+        605,
+        745
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "魅魔",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 11 层的魅魔（取自 L11_第1个_小怪_魅魔.png 上部 150 行，避开驱赶弹框会盖住的下半身）。只用来定 11 层找「驱赶」的位置。",
+      "width": 250,
+      "height": 150
+    },
+    {
+      "id": "castle_mon_L1_1",
+      "file": "castle_mon_L1_1.png",
+      "source": "ai-handoff/done/castle-sprites/L1_第1个_小怪_鼠耳.png",
+      "scene": null,
+      "role": "status",
+      "label": "1 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 1 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 150,
+      "height": 216
+    },
+    {
+      "id": "castle_mon_L2_1",
+      "file": "castle_mon_L2_1.png",
+      "source": "ai-handoff/done/castle-sprites/L2_第1个_小怪_粉发恶魔.png",
+      "scene": null,
+      "role": "status",
+      "label": "2 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 2 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 207,
+      "height": 247
+    },
+    {
+      "id": "castle_mon_L2_2",
+      "file": "castle_mon_L2_2.png",
+      "source": "ai-handoff/done/castle-sprites/L2_第2个_小怪_绿皮傀儡.png",
+      "scene": null,
+      "role": "status",
+      "label": "2 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 2 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 198,
+      "height": 246
+    },
+    {
+      "id": "castle_mon_L3_1",
+      "file": "castle_mon_L3_1.png",
+      "source": "ai-handoff/done/castle-sprites/L3_第1个_小怪_蓝兜帽.png",
+      "scene": null,
+      "role": "status",
+      "label": "3 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 3 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 236,
+      "height": 220
+    },
+    {
+      "id": "castle_mon_L3_2",
+      "file": "castle_mon_L3_2.png",
+      "source": "ai-handoff/done/castle-sprites/L3_第2个_小怪_鼠耳.png",
+      "scene": null,
+      "role": "status",
+      "label": "3 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 3 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 150,
+      "height": 216
+    },
+    {
+      "id": "castle_mon_L4_1",
+      "file": "castle_mon_L4_1.png",
+      "source": "ai-handoff/done/castle-sprites/L4_第1个_小怪_灰羊角.png",
+      "scene": null,
+      "role": "status",
+      "label": "4 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 4 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 226,
+      "height": 230
+    },
+    {
+      "id": "castle_mon_L5_1",
+      "file": "castle_mon_L5_1.png",
+      "source": "ai-handoff/done/castle-sprites/L5_第1个_小怪_灰角恶魔.png",
+      "scene": null,
+      "role": "status",
+      "label": "5 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 5 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 188,
+      "height": 257
+    },
+    {
+      "id": "castle_mon_L5_2",
+      "file": "castle_mon_L5_2.png",
+      "source": "ai-handoff/done/castle-sprites/L5_第2个_小怪_灰老鼠.png",
+      "scene": null,
+      "role": "status",
+      "label": "5 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 5 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 200,
+      "height": 172
+    },
+    {
+      "id": "castle_mon_L5_3",
+      "file": "castle_mon_L5_3.png",
+      "source": "ai-handoff/done/castle-sprites/L5_第3个_小怪_石头傀儡.png",
+      "scene": null,
+      "role": "status",
+      "label": "5 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 5 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 300,
+      "height": 235
+    },
+    {
+      "id": "castle_mon_L8_1",
+      "file": "castle_mon_L8_1.png",
+      "source": "ai-handoff/done/castle-sprites/L8_第1个_小怪_白发.png",
+      "scene": null,
+      "role": "status",
+      "label": "8 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 8 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 205,
+      "height": 255
+    },
+    {
+      "id": "castle_mon_L9_1",
+      "file": "castle_mon_L9_1.png",
+      "source": "ai-handoff/done/castle-sprites/L9_第1个_小怪_灰发蝠翼.png",
+      "scene": null,
+      "role": "status",
+      "label": "9 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 9 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 335,
+      "height": 250
+    },
+    {
+      "id": "castle_mon_L10_1",
+      "file": "castle_mon_L10_1.png",
+      "source": "ai-handoff/done/castle-sprites/L10_第1个_小怪_小蝙蝠.png",
+      "scene": null,
+      "role": "status",
+      "label": "10 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 10 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 120,
+      "height": 85
+    },
+    {
+      "id": "castle_mon_L10_2",
+      "file": "castle_mon_L10_2.png",
+      "source": "ai-handoff/done/castle-sprites/L10_第2个_小怪_翼狮.png",
+      "scene": null,
+      "role": "status",
+      "label": "10 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "林中古堡 10 层的小怪（截图直接裁出）。只在这一层范围内找怪；本层一个都没认到就退回原来的找法。",
+      "width": 318,
+      "height": 250
+    },
+    {
+      "id": "mine_mon_L1_1",
+      "file": "mine_mon_L1_1.png",
+      "source": "ai-handoff/done/mine-sprites/L1_第1个_小怪_白毛绿爪兽.png",
+      "scene": null,
+      "role": "status",
+      "label": "1 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 1 层小怪：小怪。只在这一层范围内用，认不到不回退。",
+      "width": 242,
+      "height": 203
+    },
+    {
+      "id": "mine_mon_L2_2",
+      "file": "mine_mon_L2_2.png",
+      "source": "ai-handoff/done/mine-sprites/L2_第2个_小怪_蓝发矿工哥布林.png",
+      "scene": null,
+      "role": "status",
+      "label": "2 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 2 层小怪：小怪。只在这一层范围内用，认不到不回退。",
+      "width": 375,
+      "height": 236
+    },
+    {
+      "id": "mine_mon_L3_1",
+      "file": "mine_mon_L3_1.png",
+      "source": "ai-handoff/done/mine-sprites/L3_第1个_小怪_红壳矿工蟹.png",
+      "scene": null,
+      "role": "status",
+      "label": "3 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 3 层小怪：小怪。只在这一层范围内用，认不到不回退。",
+      "width": 361,
+      "height": 232
+    },
+    {
+      "id": "mine_mon_L4_2",
+      "file": "mine_mon_L4_2.png",
+      "source": "ai-handoff/done/mine-sprites/L4_第2个_小怪_黄刺矿工狮.png",
+      "scene": null,
+      "role": "status",
+      "label": "4 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 4 层小怪：小怪。只在这一层范围内用，认不到不回退。",
+      "width": 368,
+      "height": 266
+    },
+    {
+      "id": "mine_mon_L6_2",
+      "file": "mine_mon_L6_2.png",
+      "source": "ai-handoff/done/mine-sprites/L6_第2个_小怪_绿芽矿工.png",
+      "scene": null,
+      "role": "status",
+      "label": "6 层小怪",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 6 层小怪：小怪。只在这一层范围内用，认不到不回退。",
+      "width": 377,
+      "height": 244
+    },
+    {
+      "id": "mine_ore_L2_1",
+      "file": "mine_ore_L2_1.png",
+      "source": "ai-handoff/done/mine-sprites/L2_第1个_矿物_蓝.png",
+      "scene": null,
+      "role": "status",
+      "label": "2 层矿物",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 2 层矿物：矿物（点「开采」当箱子用）。只在这一层范围内用，认不到不回退。",
+      "width": 285,
+      "height": 226
+    },
+    {
+      "id": "mine_ore_L4_1",
+      "file": "mine_ore_L4_1.png",
+      "source": "ai-handoff/done/mine-sprites/L4_第1个_矿物_红.png",
+      "scene": null,
+      "role": "status",
+      "label": "4 层矿物",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 4 层矿物：矿物（点「开采」当箱子用）。只在这一层范围内用，认不到不回退。",
+      "width": 235,
+      "height": 264
+    },
+    {
+      "id": "mine_ore_L5_1",
+      "file": "mine_ore_L5_1.png",
+      "source": "ai-handoff/done/mine-sprites/L5_第1个_矿物_黄.png",
+      "scene": null,
+      "role": "status",
+      "label": "5 层矿物",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 5 层矿物：矿物（点「开采」当箱子用）。只在这一层范围内用，认不到不回退。",
+      "width": 336,
+      "height": 228
+    },
+    {
+      "id": "mine_ore_L6_1",
+      "file": "mine_ore_L6_1.png",
+      "source": "ai-handoff/done/mine-sprites/L6_第1个_矿物_绿.png",
+      "scene": null,
+      "role": "status",
+      "label": "6 层矿物",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 6 层矿物：矿物（点「开采」当箱子用）。只在这一层范围内用，认不到不回退。",
+      "width": 282,
+      "height": 254
+    },
+    {
+      "id": "mine_ore_L7_1",
+      "file": "mine_ore_L7_1.png",
+      "source": "ai-handoff/done/mine-sprites/L7_第1个_矿物_蓝.png",
+      "scene": null,
+      "role": "status",
+      "label": "7 层矿物",
+      "click_target": false,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "周常结晶矿洞 7 层矿物：矿物（点「开采」当箱子用）。只在这一层范围内用，认不到不回退。",
+      "width": 350,
+      "height": 206
+    },
+    {
+      "id": "mine_entrance",
+      "file": "mine_entrance.png",
+      "source": "ai-handoff/done/mine-nav-shots/03-click-880-1856.png",
+      "crop": [
+        135,
+        1300,
+        335,
+        200
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "结晶矿洞入口",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        0.9,
+        0.95,
+        1.0,
+        1.05,
+        1.1
+      ],
+      "width": 335,
+      "height": 200,
+      "notes": "周常结晶矿洞：南赛拉姆地区图左下的洞口 +「← 结晶矿洞」文字（取自实机截图 03，不含上方 4-7 旗帜和底部按钮）。矿洞流程只负责长按进洞；旧的 nan_seram_crystal_cave 保持不动。"
+    },
+    {
+      "id": "stage_flag_3_b",
+      "file": "stage_flag_3_b.png",
+      "source": "01_bei_seram_region_3b.png",
+      "crop": [
+        330,
+        755,
+        475,
+        905
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "3-B",
+      "click_target": true,
+      "threshold": 0.8,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 145,
+      "height": 150,
+      "notes": "北赛拉姆地区图上的 3-B（布丁挑战券兑换点）图标与「3-B」字样。默认视角可见，不滑动。只点这里，不点 3-C1/3-11 或底部「矿洞」「探索队」。"
+    },
+    {
+      "id": "stage_3b_exchange",
+      "file": "stage_3b_exchange.png",
+      "source": "02_3b_inside.png",
+      "crop": [
+        835,
+        1688,
+        1000,
+        1868
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "兑换",
+      "click_target": true,
+      "threshold": 0.8,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 165,
+      "height": 180,
+      "notes": "3-B「北赛拉姆空中花园」界面右下角的「兑换」按钮（图标+文字）。点它打开「物品兑换」。不点「进入」「战阵」。"
+    },
+    {
+      "id": "exchange_ticket_icon",
+      "file": "exchange_ticket_icon.png",
+      "source": "03_exchange_list.png",
+      "crop": [
+        100,
+        530,
+        218,
+        652
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "布丁挑战券",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        1.0
+      ],
+      "width": 118,
+      "height": 122,
+      "notes": "「物品兑换」列表里布丁挑战券的卡片图，前 4 行各一个（行距 216px）。只用来定位行，不点。"
+    },
+    {
+      "id": "exchange_row_button",
+      "file": "exchange_row_button.png",
+      "source": "03_exchange_list.png",
+      "crop": [
+        820,
+        540,
+        995,
+        680
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "兑换",
+      "click_target": true,
+      "threshold": 0.82,
+      "scales": [
+        1.0
+      ],
+      "width": 175,
+      "height": 140,
+      "notes": "「物品兑换」列表每行右侧的「兑换」按钮，前 4 行各一个（行距 216px）。按行配对后点该行按钮。"
+    },
+    {
+      "id": "exchange_confirm_title",
+      "file": "exchange_confirm_title.png",
+      "source": "04_exchange_confirm_popup.png",
+      "crop": [
+        285,
+        630,
+        630,
+        710
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "使用数量",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 345,
+      "height": 80,
+      "notes": "「使用数量」确认弹窗的标题，用来判断弹窗已出现。"
+    },
+    {
+      "id": "exchange_confirm_ok",
+      "file": "exchange_confirm_ok.png",
+      "source": "04_exchange_confirm_popup.png",
+      "crop": [
+        420,
+        1015,
+        620,
+        1115
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "确定",
+      "click_target": true,
+      "threshold": 0.82,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 200,
+      "height": 100,
+      "notes": "「使用数量」弹窗底部的「确定」按钮。点它才会真正兑换（消耗粘液）。"
+    },
+    {
+      "id": "commission_road_safe_lilitos",
+      "file": "commission_road_safe_lilitos.png",
+      "source": "data/replay/20261201-222856-924697/step-0008.png",
+      "crop": [
+        210,
+        1070,
+        470,
+        1120
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "保证商路畅通",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 260,
+      "height": 50,
+      "notes": "王城莉莉托斯委托卡片标题「保证商路畅通」（蓝字加急），只裁标题正文，不含立绘、「加急」或报酬。来自 2026-12-01 1080×1920 实机协会板截图 step-0008.png，已用这帧验证。只作协会列表标题点击/核对，不当场景标记。和浪人岬 / 南赛拉姆那两条同名紫字委托不是同一条，不要混用。"
+    },
+    {
+      "id": "stage_sweep_btn",
+      "file": "stage_sweep_btn.png",
+      "source": "ai-handoff/done/sweep-2-11-3-shots/00-current.png",
+      "crop": [
+        415,
+        1743,
+        625,
+        1828
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "扫荡",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 210,
+      "height": 85,
+      "notes": "2-11 选关页底部中间的「扫荡」按钮（含圆角边框）。来自 2026-12-03 实机 1080×1920 截图 00-current.png，已用这帧验证（1.0）。只点它，不点「进入」「战阵」「下一关卡」。"
+    },
+    {
+      "id": "stage_node_selected_arrow",
+      "file": "stage_node_selected_arrow.png",
+      "source": "ai-handoff/done/sweep-2-11-3-shots/00-current.png",
+      "crop": [
+        703,
+        694,
+        762,
+        768
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "完全探索已选中",
+      "click_target": false,
+      "threshold": 0.88,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 59,
+      "height": 74,
+      "notes": "选关页节点上方的橙色向下双箭头（当前选中的探索模式标志）。判断它在不在 stage_node_full 正上方；不要点它。"
+    },
+    {
+      "id": "sweep_event_title",
+      "file": "sweep_event_title.png",
+      "source": "ai-handoff/done/sweep-2-11-3-shots/03-after-click-sweep.png",
+      "crop": [
+        188,
+        406,
+        448,
+        492
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "事件",
+      "click_target": false,
+      "threshold": 0.88,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 260,
+      "height": 86,
+      "notes": "扫荡后偶尔弹出的「! 事件」弹窗标题。看到它就点 sweep_event_ok（确定）。"
+    },
+    {
+      "id": "sweep_event_ok",
+      "file": "sweep_event_ok.png",
+      "source": "ai-handoff/done/sweep-2-11-3-shots/03-after-click-sweep.png",
+      "crop": [
+        446,
+        1338,
+        640,
+        1442
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "确定",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 194,
+      "height": 104,
+      "notes": "「事件」弹窗底部的「确定」按钮。只用来关掉事件，不点「进入」。"
+    },
+    {
+      "id": "commission_adventure_squad",
+      "file": "commission_adventure_squad.png",
+      "source": "tmp/capture_narben_board/01_narben_board.png（已拷成 tests/fixtures/narben_board_1080.png）",
+      "crop": [
+        726,
+        722,
+        1034,
+        770
+      ],
+      "scene": "COMMISSION_LIST",
+      "role": "click_only",
+      "label": "冒险小队寻求支援",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 308,
+      "height": 48,
+      "notes": "纳尔本委托卡片标题「冒险小队寻求支援」（紫标题条，卡面「紧级」、1000 金币、20 紫水晶），只裁标题文字，右边界比面板描边内收约 4 像素。来自 2026-12-04 实机 1080×1920 纳尔本委托面板（右上那张卡），已用该帧验证 1.000 @ (884,771)。原表格裁图放大件放不下这句长标题，故按实机重裁。ADVENTURE_SQUAD 配方仍是 pending，这张卡目前只用于识别与后续核对。"
+    },
+    {
+      "id": "npc_adventure_squad",
+      "file": "npc_adventure_squad.png",
+      "source": "tmp/capture_adventure_squad/90-narben-npc.png",
+      "crop": [
+        0,
+        1270,
+        120,
+        1432
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "冒险者",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.9,
+        0.95,
+        1.0,
+        1.05,
+        1.1
+      ],
+      "width": 120,
+      "height": 162,
+      "notes": "纳尔本城内左下角「冒险者 / 年轻的冒险者」的头像（红发，戴绿围巾）。只裁脸，不含上方对话气泡、也不含下方名牌。来自 2026-12-04 实机 1080×1920 纳尔本城内截图，已验证 1.000 @ (60,1351)，在王城商店、莉安湖地区图上都不命中。「冒险小队寻求支援」打完三次回城后点这张脸交任务。"
     }
   ],
   "notes": "旧模板多从 tests/fixtures/screens 的局部裁切图取得；类型1全程在 tests/fixtures/walkthrough；类型2交物品在 tests/fixtures/turn_in；类型3多场战斗在 tests/fixtures/multi_battle。带 scales 的全分辨率模板只扫列出的尺度。喳喳布林入侵按屏幕原文。任何模板都不用于点击「扫荡」。"

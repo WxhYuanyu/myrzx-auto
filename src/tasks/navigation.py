@@ -5,6 +5,7 @@
   不点「雨林之底→」「冥土之国→」「←深海之城」这类传送门，也不点关卡或「扫荡」。
 - 看到左下「离开」就点它，不限于选关页（结晶矿洞这类页面也一样）。不点「扫荡」「兑换」「战阵」或矿层入口。
   已经在阿格莱恩或克里斯汀大地图上时，不用「离开」换区。
+- 还在牧场时，点右下「出门」离开牧场。不要点「培育室」「管理」或「战阵」。
 - 城里点「大地图」，不点本城的「协会」或「探险」。
 - 已经进了目标城的协会室内（共用的「委托」、协会「离开」或标题里的「协会」）后，
   把这一步交给委托接取流程去点「委托」。不再点「离开」出去，也不在这一步点「接收」。
@@ -21,6 +22,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
@@ -33,8 +35,10 @@ from src.tasks.base import PlannedAction, StepResult
 from src.tasks.locations import PLACES, REGIONS, MapPlace, Region, places_in
 from src.tasks.phase import Phase
 from src.tasks import verbs
-from src.vision.ocr import NullOcrProvider
+from src.vision.ocr import NullOcrProvider, OcrError
 from src.vision.types import Match, Scene
+
+logger = logging.getLogger("myrzx.tasks.navigation")
 
 # 传送门文案带箭头，绝不是退回按钮。
 PORTAL_EXAMPLES = ("雨林之底→", "冥土之国→", "←深海之城")
@@ -264,7 +268,7 @@ def _confident_city_name(task: Any, image: np.ndarray) -> str | None:
 
 
 def city_is_target(task: Any, image: np.ndarray, clf: Any) -> bool:
-    place = getattr(task.recipe, "location", None)
+    place = _target(task)
     if place is None:
         return False
     pending = getattr(task, "pending_city", None)
@@ -364,6 +368,13 @@ def click_unlisted_return(task: Any, image: np.ndarray, clf: Any) -> StepResult 
 
 
 def _target(task: Any) -> MapPlace | None:
+    # 同城连做时先去别的城刷新地区图视角：这段时间以那座城为目标。
+    refresh = getattr(task, "refresh_view_place", None)
+    if refresh is not None:
+        return refresh
+    travel = getattr(task, "travel_place", None)
+    if travel is not None:
+        return travel
     return getattr(task.recipe, "location", None)
 
 
@@ -453,7 +464,7 @@ def _is_stage_prep(heading: Heading | None, clf: Any) -> bool:
 def _halt_unrecognized_exit(clf: Any) -> StepResult:
     missing = (
         "还没看见「阿格莱恩」或「克里斯汀」。"
-        "这一页没有「回程」，也没有左下「离开」或城里的「大地图」。"
+        "这一页没有「回程」，也没有左下「离开」、城里的「大地图」或牧场的「出门」。"
         "认不出怎么退回，不会编造点击，也不会点传送门或「扫荡」。"
     )
     return _halt(clf, clf.scene, "认不出退回", missing)
@@ -463,6 +474,7 @@ CITY_WORLD_MAP_BUTTONS = (
     "city_world_map",
     "city_world_map_text",
     "city_world_map_text_alt",
+    "city_world_map_text_grass",
 )
 
 
@@ -488,10 +500,66 @@ def _click_corner_leave(task: Any, image: np.ndarray, clf: Any) -> StepResult | 
     return task._click_result(clf.scene, clf, list(clf.matches), match, message)
 
 
+def find_ranch_exit(task: Any, image: np.ndarray) -> Match | None:
+    """转到共用的牧场「出门」判断。"""
+    return verbs.find_ranch_exit(task, image)
+
+
+def click_ranch_exit(task: Any, image: np.ndarray, clf: Any) -> StepResult | None:
+    """还没回到大地图时，人在牧场就点右下「出门」。共用 verbs.leave_ranch。"""
+    return verbs.leave_ranch(
+        task,
+        image,
+        clf,
+        "还在牧场。点右下「出门」离开牧场，再退回大地图。"
+        "不要点「培育室」「管理」「战阵」「活动」或「大转轮」。",
+    )
+
+
+def _refresh_view_step(task: Any, image: np.ndarray, clf: Any) -> StepResult | None:
+    """同城连做委托前刷新地区图视角：去别的城「探险」进地区图，再点「回程」回城。"""
+    place = getattr(task, "refresh_view_place", None)
+    if place is None:
+        return None
+    explored = bool(getattr(task, "refresh_view_explored", False))
+    if explored:
+        back = verbs.best_of(task, image, ("stage_return",))
+        if back is not None:
+            result = task._click_result(
+                clf.scene,
+                clf,
+                list(clf.matches) + [back],
+                back,
+                "刷新地区图视角：点「回程」回城，再回本城接下一条委托。"
+                "不点协会、扫荡、兑换、战阵或打造。",
+            )
+            task.refresh_view_place = None
+            task.refresh_view_explored = False
+            return result
+        return None
+    if in_city(task, image) and city_is_target(task, image, clf):
+        match = verbs.best_of(task, image, ("city_explore_label", "city_explore"))
+        if match is not None:
+            task.refresh_view_explored = True
+            return task._click_result(
+                clf.scene,
+                clf,
+                list(clf.matches) + [match],
+                match,
+                f"刷新地区图视角：先从「{place.name}」城内稍微按住「探险」进地区图，再点「回程」回城。"
+                "不点协会、扫荡、兑换、战阵或打造。",
+                hold_ms=REGION_HOLD_MS,
+            )
+    return None
+
+
 def _return_until_continent(
     task: Any, image: np.ndarray, clf: Any, heading: Heading | None
 ) -> StepResult:
     """先退回大地图。不根据地点标题决定要不要退。"""
+    ranch = click_ranch_exit(task, image, clf)
+    if ranch is not None:
+        return ranch
     if heading is not None and heading.kind in {"region_stage", "nested"}:
         return click_return(task, image, clf, heading)
     if clf.scene is Scene.STAGE_DESERT:
@@ -721,16 +789,74 @@ def _on_stage_select(task: Any, image: np.ndarray) -> bool:
     )
 
 
+def _past_explore_in_go_stage(task: Any, image: Any = None) -> bool:
+    """流程已点过「探险」进地区图、还在去关卡的 GO_STAGE 阶段。
+
+    打完仗是 IN_BATTLE / CLAIM，不在这里；出城前的步骤也没越过 explore。
+    「刚点完探险」这一帧也要算进来：点「探险」只置 step_armed，step_index 的 +1
+    要等下一次 plan_priority 才做，否则这一帧会被当成还没出城而点「回程」。
+    """
+    if getattr(task, "phase", None) is not Phase.GO_STAGE:
+        return False
+    steps = getattr(getattr(task, "recipe", None), "steps", ()) or ()
+    if "explore" not in steps:
+        return False
+    # 回程这一步要能从地区图点「回程」出图，不能当成「已在关卡侧」拦下来。
+    step_index = int(getattr(task, "step_index", -1))
+    if 0 <= step_index < len(steps) and steps[step_index] == "travel_home":
+        return False
+    explore_at = steps.index("explore")
+    if step_index > explore_at:
+        return True
+    if step_index != explore_at:
+        return False
+    if getattr(task, "step_armed", False):
+        return True
+    # 索引还没推进，但这一帧已经在地区图上（有底部「回程」）：人确实出来了。
+    return image is not None and _template_hit(task, image, "stage_return")
+
+
 def step(task: Any, image: np.ndarray, clf: Any) -> StepResult | None:
-    """导航一步。回过大地图并进入目标协会后，把这一步交给委托接取，不再停住。"""
+    """导航一步。回过大地图并进入目标协会后，把这一步交给委托接取，不再停住。
+
+    任何阶段只要认出牧场「出门」，就先离开牧场。不要等起步或退回大地图才处理。
+    """
+    ranch = verbs.leave_ranch(
+        task,
+        image,
+        clf,
+        "还在牧场。点右下「出门」离开牧场，再退回大地图。"
+        "不要点「培育室」「管理」「战阵」「活动」或「大转轮」。",
+    )
+    if ranch is not None:
+        return ranch
+    refresh = _refresh_view_step(task, image, clf)
+    if refresh is not None:
+        return refresh
     if task.phase is Phase.IN_BATTLE:
         # 战斗开场横幅消失后，画面常被判成 UNKNOWN。交给战斗等待，不要去找大地图。
         return None
+    # 地区图上有「回程」时也不算城内：副标题收紧了，地区图可能判成 UNKNOWN，
+    # 这时不能因为「说不清是哪」就点「回程」退出，交给流程步骤自己核对。
+    if _past_explore_in_go_stage(task, image) and (
+        clf.scene in {Scene.CITY_LILITOS, Scene.CITY_TURANDON}
+        or _template_hit(task, image, "stage_return")
+    ):
+        # 已经出城进地区图。地区图上的「回程」和城里副标题长得像，低分副标题
+        # 会把这一页误判成城内；这时不准通用导航点「回程」退出去，
+        # 交给当前流程步骤自己核对画面，不对就停下报错。
+        return None
     if clf.scene in _QUEST_SCENES and clf.scene is not Scene.ASSOCIATION:
         return None
-    if task.phase is not Phase.ACCEPT and (
-        clf.scene in _PREP_SCENES or clf.scene is Scene.STAGE_DESERT
+    steps_now = getattr(getattr(task, "recipe", None), "steps", ()) or ()
+    idx_now = int(getattr(task, "step_index", -1))
+    heading_home = 0 <= idx_now < len(steps_now) and steps_now[idx_now] == "travel_home"
+    if (
+        task.phase is not Phase.ACCEPT
+        and not heading_home
+        and (clf.scene in _PREP_SCENES or clf.scene is Scene.STAGE_DESERT)
     ):
+        # travel_home 例外：打完要能从地区图点「回程」出图回原城，不能把这一页交回流程干等。
         return None
     # 3-C1 这类选关页不再被判成 1-3。流程进行中看到「进入/离开」就交给步骤，
     # 不要因为页面成了 UNKNOWN 就点「离开」退回大地图。
@@ -818,11 +944,13 @@ def find_place_label(task: Any, image: np.ndarray, place: MapPlace) -> Match | N
         return found
     if not _usable_ocr(task):
         return None
-    hits = [
-        hit
-        for hit in task.ocr.find_text(image, place.name)
-        if not is_portal_text(hit.label)
-    ]
+    try:
+        ocr_hits = task.ocr.find_text(image, place.name)
+    except OcrError as exc:
+        # 引擎异常不等于「图上没这个地名」：这次认不出，但日志要说明真实原因。
+        logger.warning("认地名「%s」时 OCR 引擎异常，本次跳过：%s", place.name, exc)
+        return None
+    hits = [hit for hit in ocr_hits if not is_portal_text(hit.label)]
     if not hits:
         return None
     return max(hits, key=lambda item: item.score)

@@ -1,4 +1,4 @@
-"""收集维修材料：4-2 必须在「地下遗迹」左边，且带任务对话圈。对话两次。看不见就往右大划。不点 4-1 / 4-3 / 4-Z / 遗迹 / 气泡。不跑 --live。"""
+"""收集维修材料：编号是 4-2 且旁边有任务对话圈才点。对话两次。看不见就往右短滑。不点 4-1 / 4-3 / 4-Z / 遗迹 / 气泡。不跑 --live。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,12 @@ _RUINS_SRC = (276, 496, 454, 602)
 _FLAG_SRC = (198, 610, 254, 678)
 _FLAG_DX = int(round((_FLAG_SRC[0] - _RUINS_SRC[0]) * _SCALE))
 _FLAG_DY = int(round((_FLAG_SRC[1] - _RUINS_SRC[1]) * _SCALE))
+
+
+
+def _read_as(task, stage_id: str):
+    task._stage_id_reader = lambda image, match: stage_id
+    return task
 
 
 def _task(templates, step: str = "find_4_2") -> DailyCommissionTask:
@@ -95,7 +101,8 @@ def test_collect_repair_recipe_talks_twice_and_is_low_tier():
     assert "地下遗迹" in recipe.summary
     assert "4-1" in recipe.summary
     assert "对话两次" in recipe.summary
-    assert "大划" in recipe.summary
+    assert "短滑" in recipe.summary
+    assert "辅助" in recipe.summary
 
 
 def test_underground_ruins_and_neighbor_flags_are_not_click_targets(templates):
@@ -115,7 +122,7 @@ def test_4_2_with_ruins_and_bubble_is_clicked_not_ruins_or_bubble(templates):
     cx, cy, fx, fy, bx, by, flag_img = _layout(image, by_id)
     ruins_img = _ruins(by_id)
     bubble = _bubble(by_id)
-    result = step_find_4_2(_task(templates), image, _clf())
+    result = step_find_4_2(_read_as(_task(templates), "4-2"), image, _clf())
     assert result.action is not None and result.action.kind == "click"
     assert result.action.label == "4-2"
     assert fx <= result.action.x < fx + flag_img.shape[1]
@@ -124,28 +131,27 @@ def test_4_2_with_ruins_and_bubble_is_clicked_not_ruins_or_bubble(templates):
     assert not (cx <= result.action.x < cx + ruins_img.shape[1] and cy <= result.action.y < cy + ruins_img.shape[0])
 
 
-def test_4_2_without_ruins_is_not_clicked(templates):
+def test_4_2_without_ruins_is_clicked(templates):
     by_id = templates_by_id(templates)
     image = _region_map(templates)
-    _layout(image, by_id, ruins=False)
-    result = step_find_4_2(_task(templates), image, _clf())
-    if result.action is not None and result.action.kind == "click":
-        raise AssertionError(
-            f"没有地下遗迹却点了「{result.action.label}」@({result.action.x}, {result.action.y})"
-        )
+    cx, cy, fx, fy, bx, by, flag_img = _layout(image, by_id, ruins=False)
+    result = step_find_4_2(_read_as(_task(templates), "4-2"), image, _clf())
+    assert result.action is not None and result.action.kind == "click"
+    assert result.action.label == "4-2"
+    assert fx <= result.action.x < fx + flag_img.shape[1]
+    assert fy <= result.action.y < fy + flag_img.shape[0]
 
 
-def test_4_2_without_bubble_is_not_clicked(templates):
+def test_4_2_without_bubble_does_not_click(templates):
     by_id = templates_by_id(templates)
     image = _region_map(templates)
-    _layout(image, by_id, bubble=False)
-    result = step_find_4_2(_task(templates), image, _clf())
+    cx, cy, fx, fy, bx, by, flag_img = _layout(image, by_id, bubble=False)
+    result = step_find_4_2(_read_as(_task(templates), "4-2"), image, _clf())
     if result.action is not None and result.action.kind == "click":
         raise AssertionError(
-            f"没有任务对话圈却点了「{result.action.label}」@({result.action.x}, {result.action.y})"
+            f"没有对话圈却点了「{result.action.label}」@({result.action.x}, {result.action.y})"
         )
-    assert result.action is None or result.action.kind == "halt"
-    assert result.action is None or result.action.kind != "swipe"
+    assert result.action is None or result.action.kind in {"swipe", "halt"}
 
 
 def test_4_1_in_4_2_slot_is_not_clicked(templates):
@@ -159,7 +165,26 @@ def test_4_1_in_4_2_slot_is_not_clicked(templates):
         )
 
 
-def test_flag_to_the_right_of_ruins_is_not_clicked_as_4_2(templates):
+def test_flag_overlapping_wide_ruins_is_still_clicked(templates):
+    """地标裁切很宽时，旗可能压在裁切左缘里面，这时仍然要点 4-2。"""
+    by_id = templates_by_id(templates)
+    image = _region_map(templates)
+    ruins_img = _ruins(by_id)
+    flag = by_id["stage_flag_4_2"].image_bgr
+    cx, cy = 520, 900
+    _paste(image, ruins_img, cx, cy)
+    fx, fy = cx - 40, cy + ruins_img.shape[0] - 40
+    _paste(image, flag, fx, fy)
+    _paste(image, _bubble(by_id), fx + flag.shape[1] + 4, fy + 8)
+    result = step_find_4_2(_read_as(_task(templates), "4-2"), image, _clf())
+    assert result.action is not None and result.action.kind == "click"
+    assert result.action.label == "4-2"
+    assert fx <= result.action.x < fx + flag.shape[1]
+    assert fy <= result.action.y < fy + flag.shape[0]
+
+
+def test_flag_to_the_right_of_ruins_with_bubble_is_clicked(templates):
+    """旁边有对话圈时，地下遗迹不能单独否决已经对上编号的 4-2。"""
     by_id = templates_by_id(templates)
     image = _region_map(templates)
     ruins_img = _ruins(by_id)
@@ -170,16 +195,15 @@ def test_flag_to_the_right_of_ruins_is_not_clicked_as_4_2(templates):
     fx, fy = cx + ruins_img.shape[1] + 40, cy + 20
     _paste(image, flag, fx, fy)
     _paste(image, bubble, fx + flag.shape[1] + 4, fy + 8)
-    result = step_find_4_2(_task(templates), image, _clf())
-    if result.action is not None and result.action.kind == "click":
-        raise AssertionError(
-            f"把遗迹右边的旗点成了「{result.action.label}」@({result.action.x}, {result.action.y})"
-        )
-    assert result.action is None or result.action.kind == "halt"
+    result = step_find_4_2(_read_as(_task(templates), "4-2"), image, _clf())
+    assert result.action is not None and result.action.kind == "click"
+    assert result.action.label == "4-2"
+    assert fx <= result.action.x < fx + flag.shape[1]
+    assert fy <= result.action.y < fy + flag.shape[0]
 
 
-def test_flag_far_below_ruins_is_not_clicked_as_4_2(templates):
-    """4-1 在地下遗迹更下方，即使被 4-2 模板认到、旁边还有对话圈，也不能点。"""
+def test_flag_far_below_ruins_with_bubble_is_clicked(templates):
+    """旁边有对话圈时，即使旗在遗迹更下方，也不能让地标把已经对上的 4-2 否决掉。真正的 4-1 仍靠 4-1 模板挡住。"""
     by_id = templates_by_id(templates)
     image = _region_map(templates)
     ruins_img = _ruins(by_id)
@@ -190,25 +214,26 @@ def test_flag_far_below_ruins_is_not_clicked_as_4_2(templates):
     fx, fy = cx - 60, cy + ruins_img.shape[0] + 80
     _paste(image, flag, fx, fy)
     _paste(image, bubble, fx + flag.shape[1] + 4, fy + 8)
-    result = step_find_4_2(_task(templates), image, _clf())
-    if result.action is not None and result.action.kind == "click":
-        raise AssertionError(
-            f"把遗迹下方的旗点成了「{result.action.label}」@({result.action.x}, {result.action.y})"
-        )
-    assert result.action is None or result.action.kind == "halt"
+    result = step_find_4_2(_read_as(_task(templates), "4-2"), image, _clf())
+    assert result.action is not None and result.action.kind == "click"
+    assert result.action.label == "4-2"
+    assert fx <= result.action.x < fx + flag.shape[1]
+    assert fy <= result.action.y < fy + flag.shape[0]
 
 
-def test_missing_ruins_on_region_map_swipes_east_heavily(templates):
+def test_missing_flag_on_region_map_swipes_east_briefly(templates):
     image = _region_map(templates)
     task = _task(templates)
     result = step_find_4_2(task, image, _clf())
     assert result.action is not None
     assert result.action.kind == "swipe"
-    # 大划到底：从 0.70 宽划到 0.32 宽，不是从中间轻轻划到边缘。
-    assert result.action.x == int(1080 * 0.70)
-    assert result.action.x2 == int(1080 * 0.32)
+    # 短滑约 18% 宽，不要用 0.70→0.32 的大划。
+    dx = max(80, int(1080 * 0.18))
+    mid = 1080 // 2
+    assert result.action.x == mid + dx // 2
+    assert result.action.x2 == mid - dx // 2
     assert result.action.y == 1920 // 2
-    assert "大划" in (result.action.message or result.message or "") or "划到底" in (result.action.message or result.message or "")
+    assert "短滑" in (result.action.label or "") or "短滑" in (result.action.message or result.message or "")
 
 
 def test_right_edge_without_ruins_halts(templates):

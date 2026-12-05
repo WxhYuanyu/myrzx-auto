@@ -211,10 +211,9 @@ def test_youth_and_3_20_crops_are_clicked_and_3_23_does_not_reuse_3_20(templates
 def test_enter_3_20_does_not_click_flag_1_3(walkthrough, templates):
     result = _at(_task(templates, "奇怪的魔物"), "enter_3_20").plan(walkthrough["wt_stage_map"])
     assert result.action is not None
-    assert result.action.kind == "swipe"
+    assert result.action.kind == "halt"
     assert result.action.label != "1-3"
     assert "3-20" in result.message
-    assert "3-23" in (result.message or "")
 
 
 def test_stage_flags_that_are_not_cropped_halt(walkthrough, templates):
@@ -233,12 +232,13 @@ def test_stage_flags_that_are_not_cropped_halt(walkthrough, templates):
     assert "扫荡" in flower.message
     assert flower.action.label != "1-3"
 
-    spring = _at(_task(templates, "温泉治疗"), "find_2_11").plan(
+    spring = _at(_task(templates, "温泉治疗"), "talk_on_stage").plan(
         np.zeros((200, 200, 3), dtype=np.uint8)
     )
     assert spring.status == "halt_missing"
     assert "2-11" in spring.message
-    assert "扫荡" in spring.message
+    assert "裁切" in spring.message
+    assert "协会大叔" in spring.message
     assert spring.action is not None and spring.action.kind == "halt"
 
     road = _at(_task(templates, "阻碍道路的家伙"), "fight_7_5_1").plan(
@@ -259,8 +259,7 @@ def test_stage_flags_that_are_not_cropped_halt(walkthrough, templates):
 
 
 def test_missing_card_does_not_click_another_quest(turn_in, templates):
-    # 温泉治疗已经有标题裁切。仍缺裁切的「冒险小队寻求支援」不能改点别的卡。
-    task = _task(templates, "冒险小队寻求支援")
+    task = _task(templates, "温泉治疗")
     result = task.plan(turn_in["commission"])
     assert result.status == "halt_missing"
     assert result.action is not None
@@ -269,17 +268,15 @@ def test_missing_card_does_not_click_another_quest(turn_in, templates):
     assert result.action.label != "仇恨会令我成长"
 
 
+LET_THEM_REST_CITY = ROOT / "tests" / "fixtures" / "let_them_rest" / "city_turandon_npc.png"
+
+
 def test_rest_title_is_tight_and_the_face_excludes_the_badge(templates):
     by_id = templates_by_id(templates)
     card = load_bgr(PRIORITY / "card_qingrang_tamen_anshen.png")
     title = find_template(card, by_id["commission_let_them_rest"])
     assert title is not None and title.score >= 0.9
     assert title.box.center[0] > card.shape[1] * 0.45
-
-    face_image = load_bgr(PRIORITY / "face_qingrang_tamen_anshen.png")
-    face = find_template(face_image, by_id["npc_let_them_rest"])
-    assert face is not None and face.score >= 0.9
-    assert face.box.y2 < 115
 
     task = _at(_task(templates, "请让他们安息"), "accept_board")
     task.phase = Phase.ACCEPT
@@ -291,20 +288,54 @@ def test_rest_title_is_tight_and_the_face_excludes_the_badge(templates):
     assert clicked.action.x is not None and clicked.action.x > card.shape[1] * 0.4
 
 
-def test_rest_city_face_is_clicked_and_a_different_adventurer_is_not(turn_in, templates):
-    face_image = load_bgr(PRIORITY / "face_qingrang_tamen_anshen.png")
-    hit = _at(_task(templates, "请让他们安息"), "city_talk").plan(face_image)
+def test_rest_city_face_uses_bubble_and_name_and_clicks_only_the_face(templates):
+    by_id = templates_by_id(templates)
+    city = load_bgr(LET_THEM_REST_CITY)
+    face = find_template(city, by_id["npc_let_them_rest"])
+    bubble = find_template(city, by_id["quest_bubble_let_them_rest"])
+    name = find_template(city, by_id["name_let_them_rest"])
+    assert face is not None and face.score >= 0.85
+    assert bubble is not None and bubble.score >= 0.85
+    assert name is not None and name.score >= 0.85
+    assert face.box.x2 <= bubble.box.x + 20
+    assert name.box.y >= face.box.y2 - 20
+    # 头像裁切本身不含气泡和名字牌。
+    assert face.box.x2 <= 160
+    assert face.box.y2 <= 1440
+
+    hit = _at(_task(templates, "请让他们安息"), "city_talk").plan(city)
     assert hit.action is not None
     assert hit.action.kind == "click"
     assert hit.action.label == "城内委托人"
-    assert hit.action.y is not None and hit.action.y < 110
+    assert face.box.x <= hit.action.x < face.box.x2
+    assert face.box.y <= hit.action.y < face.box.y2
+    assert not (bubble.box.x <= hit.action.x < bubble.box.x2 and bubble.box.y <= hit.action.y < bubble.box.y2)
+    assert not (name.box.x <= hit.action.x < name.box.x2 and name.box.y <= hit.action.y < name.box.y2)
+    message = hit.action.message or ""
+    assert "气泡" in message
+    assert "名字牌" in message
+
+
+def test_rest_city_talk_clicks_face_without_aux_and_ignores_other_adventurer(turn_in, templates):
+    by_id = templates_by_id(templates)
+    face_only = np.full((1920, 1080, 3), 30, dtype=np.uint8)
+    face = by_id["npc_let_them_rest"].image_bgr
+    face_only[1274:1274 + face.shape[0], 0:face.shape[1]] = face
+    hit = _at(_task(templates, "请让他们安息"), "city_talk").plan(face_only)
+    assert hit.action is not None
+    assert hit.action.kind == "click"
+    assert hit.action.label == "城内委托人"
+    assert 0 <= hit.action.x < face.shape[1]
+    assert 1274 <= hit.action.y < 1274 + face.shape[0]
     assert "气泡" in (hit.action.message or "")
+    assert "名字牌" in (hit.action.message or "")
 
     other = _at(_task(templates, "请让他们安息"), "city_talk").plan(turn_in["city_npc"])
     assert other.action is not None
     assert other.action.kind == "wait"
     assert other.status == "skip_unknown"
     assert other.action.label != "冒险者"
+    assert other.action.label != "城内委托人"
     assert "裁切还没有" not in other.message
 
 

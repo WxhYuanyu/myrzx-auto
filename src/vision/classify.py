@@ -38,6 +38,44 @@ _SCENE_PRIORITY = (
 # 最高分与次高分差距不超过该值时，按页面特异性打破平局。
 _CLOSE_SCORE_GAP = 0.08
 
+# 战斗左下角「活力点」条：深色/半透明地图上模板只剩 0.63 左右，过不了阈值，
+# 结果会是 UNKNOWN 时用这一小块 OCR 认字兜底（只有 UNKNOWN 才跑，约 1 秒一次）。
+_BATTLE_AP_ROI = (0, 1600, 300, 1700)   # x0, y0, x1, y1
+_AP_OCR: OcrProvider | None = None
+_AP_OCR_READY = False
+
+
+def _ap_ocr_provider(ocr: OcrProvider | None) -> OcrProvider | None:
+    """优先用调用方给的 OCR；没给就用现成工厂建一次并缓存，避免每帧加载模型。"""
+    global _AP_OCR, _AP_OCR_READY
+    if ocr is not None:
+        return ocr
+    if not _AP_OCR_READY:
+        from src.vision.ocr import make_ocr_provider
+
+        _AP_OCR = make_ocr_provider()
+        _AP_OCR_READY = True
+    return _AP_OCR
+
+
+def _battle_ap_unknown(image_bgr: np.ndarray, ocr: OcrProvider | None, matches: list[Match]):
+    """模板都判不出来时：左下「活力点」条能 OCR 读到「活力点」就算战斗中，否则返回 None。"""
+    provider = _ap_ocr_provider(ocr)
+    if provider is None:
+        return None
+    x0, y0, x1, y1 = _BATTLE_AP_ROI
+    roi = image_bgr[y0:y1, x0:x1]
+    if getattr(roi, "size", 0) == 0:
+        return None
+    hits = provider.find_text(roi, "活力点") or []
+    if not hits:
+        return None
+    return Classification(
+        scene=Scene.BATTLE,
+        reason="模板没过阈值，但左下活力点条 OCR 读到「活力点」，判为战斗中",
+        matches=matches,
+    )
+
 # 这些控件在很多关卡页上都会出现（3-C1、3-23、9-7 都有「深入探索」和「进入」）。
 # 不能拿它们给「莉莉托斯近郊 1-3」投票。1-3 只认左上标题。
 _NOT_STAGE_1_3 = frozenset(
@@ -114,6 +152,9 @@ def classify_scene(
                 by_id[item.template_id] = item
         matches = sorted(by_id.values(), key=lambda m: m.score, reverse=True)
     if not matches:
+        fallback = _battle_ap_unknown(image_bgr, ocr, [])
+        if fallback is not None:
+            return fallback
         return Classification(
             scene=Scene.UNKNOWN,
             reason="没有任何场景模板超过匹配阈值",
@@ -132,6 +173,9 @@ def classify_scene(
         best_by_scene.pop(Scene.STAGE_1_3, None)
 
     if not best_by_scene:
+        fallback = _battle_ap_unknown(image_bgr, ocr, matches)
+        if fallback is not None:
+            return fallback
         return Classification(
             scene=Scene.UNKNOWN,
             reason="匹配到模板但没有关联场景",

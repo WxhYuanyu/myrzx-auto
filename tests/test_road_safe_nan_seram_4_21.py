@@ -1,6 +1,6 @@
 """南赛拉姆「保证商路畅通」：先在商店和梅姬塔对话，再打 4-21 初步探索。
 
-进入探索后不用滑动。必须看到 4-C1 左边小屋和任务对话圈才点 4-21。
+进入探索后不用滑动。编号是 4-21、旁边有任务气泡（形状）才点 4-21。
 不点小屋、气泡、4-22、4-23、4-C1、底部矿洞/回程/探索队或扫荡。不跑 --live。
 """
 
@@ -67,18 +67,7 @@ def _cover(image, box):
 
 def _region():
     image = cv2.imread(str(_FIXTURE))
-    if image is not None:
-        return image
-    # 大张南赛拉姆地区图不在这次上传里。按实机框把小屋、4-21 和对话圈拼上。
-    image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
-    root = Path(__file__).resolve().parents[1] / "assets" / "templates"
-    house = cv2.imread(str(root / "nan_seram_c1_house.png"))
-    flag = cv2.imread(str(root / "stage_flag_4_21.png"))
-    bubble = cv2.imread(str(root / "quest_bubble_4_21.png"))
-    assert house is not None and flag is not None and bubble is not None
-    _paste(image, house, _HOUSE_BOX[0], _HOUSE_BOX[1])
-    _paste(image, flag, _FLAG_BOX[0], _FLAG_BOX[1])
-    _paste(image, bubble, _BUBBLE_BOX[0], _BUBBLE_BOX[1])
+    assert image is not None, f"缺少夹具 {_FIXTURE}"
     return image
 
 
@@ -124,9 +113,45 @@ def test_same_name_requires_location_and_stays_low():
     assert "find_4_21" not in langren.steps
 
 
-def test_finds_4_21_on_default_view_without_swiping():
+def _stub_pick(monkeypatch):
+    """形状气泡 + 编号那套单独测；这里验证「点的是 4-21 旗子本身」。"""
+    from src.tasks import priority_flows as pf
+    from src.tasks.stage_flag_pick import StageFlagPick
+    from src.vision.types import Box, Match
+
+    fx, fy, fw, fh = _FLAG_BOX
+    bx, by, bw, bh = _BUBBLE_BOX
+    flag = Match(
+        template_id="stage_flag_4_21",
+        label="4-21",
+        scene=None,
+        role="click_only",
+        box=Box(fx, fy, fw, fh),
+        score=0.91,
+        scale=1.0,
+    )
+    bubble = Match(
+        template_id="quest_bubble_shape",
+        label="任务气泡",
+        scene=None,
+        role="bubble",
+        box=Box(bx, by, bw, bh),
+        score=1.0,
+        scale=1.0,
+    )
+    monkeypatch.setattr(
+        pf,
+        "_pick_stage_by_bubble_then_id",
+        lambda task, image, flag_id, target: StageFlagPick(
+            flag=flag, stage_id="4-21", bubbles=(bubble,), reason="读到编号 4-21，旁边有任务气泡"
+        ),
+    )
+
+
+def test_finds_4_21_on_default_view_without_swiping(monkeypatch):
     templates = _templates()
     image = _region()
+    _stub_pick(monkeypatch)
     result = step_find_4_21(_task(templates), image, _clf())
     assert result is not ADVANCE
     assert result.action.kind == "click"

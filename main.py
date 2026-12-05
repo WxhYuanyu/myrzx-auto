@@ -55,14 +55,49 @@ _MULTI_BATTLE_SUMMARY = (
 )
 
 
+def _configure_logging(*, verbose: bool, ui: bool) -> None:
+    """CLI 仍打到终端；--ui / pythonw 时额外追加到 data/ui_run.log。"""
+    level = logging.DEBUG if verbose else logging.INFO
+    fmt = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    root = logging.getLogger()
+    root.handlers.clear()
+    root.setLevel(level)
+
+    # pythonw 下 stderr 可能不可用；有控制台时仍保留 StreamHandler。
+    stream = getattr(sys, "stderr", None)
+    if stream is not None:
+        try:
+            sh = logging.StreamHandler(stream)
+            sh.setFormatter(fmt)
+            sh.setLevel(level)
+            root.addHandler(sh)
+        except Exception:  # noqa: BLE001
+            pass
+
+    if ui:
+        log_dir = _ROOT / "data"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        fh = logging.FileHandler(log_dir / "ui_run.log", encoding="utf-8")
+        fh.setFormatter(fmt)
+        fh.setLevel(level)
+        root.addHandler(fh)
+
+    if not root.handlers:
+        root.addHandler(logging.NullHandler())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
+    _configure_logging(verbose=bool(args.verbose), ui=bool(args.ui))
+
+    if args.ui:
+        from src.ui.app import run_ui
+
+        return run_ui()
 
     if args.list_windows:
         return _cmd_list_windows()
@@ -115,6 +150,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--list-windows",
         action="store_true",
         help="在 Windows 上列出顶层窗口及相关子窗口的标题/类名，便于锁定 MuMu 精确匹配。",
+    )
+    parser.add_argument(
+        "--ui",
+        action="store_true",
+        help="打开桌面窗口，勾选任务后在窗口里一键开始或暂停。不加点 --live。",
     )
     parser.add_argument(
         "--live",

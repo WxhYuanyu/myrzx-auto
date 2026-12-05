@@ -1,0 +1,174 @@
+"""桌面 UI 展示用的任务清单。
+
+只列出已经写进脚本且可跑的委托；「冒险小队寻求支援」仍是 pending，不展示。
+同名「保证商路畅通」按地点拆成南赛拉姆和浪人岬两条。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from src.tasks.daily_sweep import recipes_in_sweep_order
+from src.tasks.recipes import ALL_RECIPES, CommissionRecipe, CommissionTier
+from src.tasks.shop_buy import SHOP_ITEMS
+
+SHOP_TASK_ID = "shop"
+PUDDING_TICKET_TASK_ID = "pudding_ticket"
+SWEEP_2_11_3_TASK_ID = "sweep_2_11_3"
+WEEKLY_CRYSTAL_MINE = "weekly_crystal_mine"
+WEEKLY_FOREST_CASTLE = "weekly_forest_castle"
+
+SHOP_GOODS: tuple[str, ...] = tuple(item.name for item in SHOP_ITEMS)
+
+TIER_LABELS = {
+    CommissionTier.HIGH: "高级",
+    CommissionTier.MEDIUM: "中级",
+    CommissionTier.LOW: "低级",
+}
+
+
+@dataclass(frozen=True)
+class CatalogItem:
+    """界面上的一条可勾选任务。"""
+
+    task_id: str
+    name: str
+    kind: str  # shop / commission / weekly
+    place: str = ""
+    tier: str = ""  # 高级 / 中级 / 低级，仅委托
+    goods: tuple[str, ...] = ()
+    implemented: bool = True
+    note: str = ""
+
+
+def display_place(recipe: CommissionRecipe) -> str:
+    """地点显示名。王城在界面里写全称；浪人岬保持「岬」，不要写成屿或岑。"""
+    place = recipe.location
+    if place is None:
+        return ""
+    if place.id == "lilitos":
+        return "王城莉莉托斯"
+    return place.name
+
+
+def is_runnable_commission(recipe: CommissionRecipe) -> bool:
+    """已经写进脚本、可以跑的委托。pending 的不进界面。"""
+    return recipe.flow != "pending"
+
+
+def runnable_commissions() -> tuple[CommissionRecipe, ...]:
+    """按高 / 中 / 低，同档内按图号顺序（低级里南赛拉姆先于浪人岬）。"""
+    items: list[CommissionRecipe] = []
+    for tier in CommissionTier:
+        for recipe in recipes_in_sweep_order(tier):
+            if is_runnable_commission(recipe):
+                items.append(recipe)
+    return tuple(items)
+
+
+def shop_item() -> CatalogItem:
+    return CatalogItem(
+        task_id=SHOP_TASK_ID,
+        name="购买商品",
+        kind="shop",
+        place="任意一座城的金币商店",
+        goods=SHOP_GOODS,
+        implemented=True,
+        note="对应 --live --shop。不会点「购买全部」「兑换」「时装」「氪金」。",
+    )
+
+
+def pudding_item() -> CatalogItem:
+    return CatalogItem(
+        task_id=PUDDING_TICKET_TASK_ID,
+        name="兑换布丁挑战券",
+        kind="pudding",
+        place="图3 北赛拉姆 3-B",
+        goods=("布丁挑战券",),
+        implemented=True,
+        note=(
+            "北赛拉姆地区图点 3-B（默认视角可见，不滑动）→ 右下「兑换」→ "
+            "「物品兑换」前 4 行各点「兑换」→「确定」→ 关掉「获得物品」。"
+            "0/1 或没弹窗的行跳过。不点「进入」「战阵」「扫荡」「打造」。"
+        ),
+    )
+
+
+def sweep_2_11_3_item() -> CatalogItem:
+    return CatalogItem(
+        task_id=SWEEP_2_11_3_TASK_ID,
+        name="扫荡 2-11-3",
+        kind="sweep_2_11_3",
+        place="图2 莉安湖 2-11-3",
+        implemented=True,
+        note=(
+            "莉安湖 2-11 选关页选中「完全探索」（2-11-3）后点「扫荡」，"
+            "处理战斗/事件与「获得物品」再回选关页。次数在下方输入框里调，默认 10 次。"
+            "不点「进入」「战阵」「下一关卡」「兑换」。"
+        ),
+    )
+
+
+def weekly_items() -> tuple[CatalogItem, ...]:
+    return (
+        CatalogItem(
+            task_id=WEEKLY_CRYSTAL_MINE,
+            name="结晶矿洞",
+            kind="weekly",
+            implemented=True,
+            note="每周可独立启用。没有难度、次数或队伍设置。流程：大地图长按南赛拉姆→城里「探险」→地区图长按「结晶矿洞」→矿坑 1~7 层，小怪点「驱逐」、矿物点「开采」，第 7 层打完停。",
+        ),
+        CatalogItem(
+            task_id=WEEKLY_FOREST_CASTLE,
+            name="林中古堡",
+            kind="weekly",
+            implemented=True,
+            note=(
+                "回浪人岬地区，横向划两次、再下划一次后长按「林中古堡」进入；"
+                "本层找怪→「驱赶」→领奖，没有怪就下划换层，最后点「离开」。"
+                "不点「打造」「兑换」「战阵」「扫荡」。"
+            ),
+        ),
+    )
+
+
+def commission_item(recipe: CommissionRecipe) -> CatalogItem:
+    return CatalogItem(
+        task_id=recipe.quest_id,
+        name=recipe.name,
+        kind="commission",
+        place=display_place(recipe),
+        tier=TIER_LABELS[recipe.tier],
+        implemented=True,
+    )
+
+
+def commission_groups() -> list[tuple[str, tuple[CatalogItem, ...]]]:
+    """按高级、中级、低级分组，便于界面扩展后续任务。"""
+    groups: list[tuple[str, tuple[CatalogItem, ...]]] = []
+    for tier in CommissionTier:
+        rows = tuple(
+            commission_item(recipe)
+            for recipe in recipes_in_sweep_order(tier)
+            if is_runnable_commission(recipe)
+        )
+        groups.append((TIER_LABELS[tier], rows))
+    return groups
+
+
+def all_catalog_items() -> tuple[CatalogItem, ...]:
+    commissions = tuple(commission_item(recipe) for recipe in runnable_commissions())
+    return (shop_item(), pudding_item(), sweep_2_11_3_item()) + commissions + weekly_items()
+
+
+def default_checked_ids() -> list[str]:
+    """默认勾选已可跑的日常（含购买商品）和两个周常。"""
+    return [item.task_id for item in all_catalog_items()]
+
+
+def catalog_by_id() -> dict[str, CatalogItem]:
+    return {item.task_id: item for item in all_catalog_items()}
+
+
+def pending_commission_names() -> frozenset[str]:
+    return frozenset(recipe.name for recipe in ALL_RECIPES if recipe.flow == "pending")

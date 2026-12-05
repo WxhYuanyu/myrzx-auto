@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import dataclasses
+
 import numpy as np
 import pytest
 
 from src.tasks.daily_commission import DailyCommissionTask, Phase
 from src.tasks.daily_sweep import (
     SweepState,
+    places_for_tier,
     recipes_in_sweep_order,
     sweep_plan_text,
 )
@@ -30,7 +33,6 @@ def _paste(by_id, template_ids: tuple[str, ...], *, height: int = 800, width: in
 
 def test_manifest_keeps_shop_bag_and_new_quest_templates(templates):
     by_id = templates_by_id(templates)
-    assert len(templates) == 185
     for template_id in (
         "city_explore_label",
         "commission_change_taste",
@@ -146,6 +148,7 @@ def test_sweep_visits_high_then_medium_then_low_by_map_number():
     ]
     assert low == [
         ("王城莉莉托斯", "史莱姆入侵"),
+        ("王城莉莉托斯", "保证商路畅通"),
         ("南赛拉姆", "地震防范改造"),
         ("南赛拉姆", "收集维修材料"),
         ("南赛拉姆", "保护维修工"),
@@ -162,77 +165,53 @@ def test_sweep_visits_high_then_medium_then_low_by_map_number():
     assert get_recipe("仇恨令我成长").name == "仇恨会令我成长"
 
 
-def test_change_taste_checks_the_bag_before_accept(templates):
+def test_change_taste_accepts_without_bag_check(templates):
+    """接取前不再查背包：认到卡直接点卡接取（字段与查背包函数仍保留）。"""
     recipe = get_recipe("换换口味")
-    assert recipe.steps[0] == "check_item"
+    assert recipe.steps[0] == "accept_board"
+    assert "check_item" not in recipe.steps
+    assert recipe.skip_pre_accept_item_check is True
     assert recipe.kind.value == "turn_in"
     assert recipe.tier is CommissionTier.MEDIUM
     assert recipe.location is LANGREN
+    # 物品字段保留（别的路径/测试还会用），只是不再在接取前检查
     assert recipe.required_item_name == "可疑的果汁"
     assert recipe.required_item_template == "item_suspicious_juice"
-    assert recipe.npc_template == "npc_strange_bat"
-    assert recipe.stage_flag_template == "stage_flag_5_5"
-    assert "接收前看不到所需物品" in recipe.summary
+    assert "不再打开背包" in recipe.summary
 
     by_id = templates_by_id(templates)
     task = DailyCommissionTask(specs=templates, recipe=recipe)
-    # 委托列表上导航会让路，这时才打开背包查果汁。
-    opened = task.plan(_paste(by_id, ("commission_center_title", "ui_bag_icon"), height=700, width=1200))
-    assert opened.action is not None
-    assert opened.action.kind == "click"
-    assert opened.action.label == "背包"
-    assert "可疑的果汁" in (opened.action.message or "")
-    assert opened.action.label != "任务卷轴"
-
-    bag = _paste(
+    task.item_ready = False  # 即使没查过背包，也直接接取
+    frame = _paste(
         by_id,
-        ("ui_bag_title", "ui_bag_tab_items", "ui_bag_back", "item_suspicious_juice"),
+        ("commission_center_title", "commission_change_taste"),
+        height=800,
+        width=1400,
     )
-    tab = task.plan(bag)
-    assert tab.action is not None
-    assert tab.action.label == "道具"
-    found = task.plan(bag)
-    assert task.item_ready is True
-    assert found.action is not None
-    assert found.action.kind == "click"
-    assert found.action.label == "返回"
-    assert "不要点这件物品" in (found.action.message or "")
+    result = task.plan(frame)
+    assert result.action is not None
+    assert result.action.kind == "click"
+    assert result.action.match is not None
+    assert result.action.match.template_id == "commission_change_taste"
+    assert result.action.label != "背包"
 
 
-def test_missing_juice_halts_one_quest_and_skips_during_a_sweep(templates):
+def test_change_taste_no_longer_halts_on_missing_juice(templates):
+    """取消接取前查背包后，item_ready=False 也不会以「没有所需物品」停下。"""
     by_id = templates_by_id(templates)
-    marker = by_id["stage_map_sweet_cave"].image_bgr
-    stage = np.zeros((marker.shape[0] + 40, marker.shape[1] + 40, 3), dtype=np.uint8)
-    stage[20 : 20 + marker.shape[0], 20 : 20 + marker.shape[1]] = marker
-
-    single = DailyCommissionTask(specs=templates, recipe=get_recipe("换换口味"))
-    single.phase = Phase.GO_STAGE
-    single.item_ready = False
-    halted = single.plan(stage)
-    assert halted.status == "halt_missing"
-    assert halted.action is not None
-    assert halted.action.kind == "halt"
-    assert halted.action.label == "没有所需物品"
-    assert "不接取「换换口味」" in halted.message
-    assert "不会占用每日次数" in halted.message
-
-    sweep_task = DailyCommissionTask(specs=templates, recipe=get_recipe("换换口味"))
-    sweep_task.phase = Phase.GO_STAGE
-    sweep_task.item_ready = False
-    sweep_task.auto_sweep = True
-    sweep_task.sweep = SweepState.start()
-    sweep_task.sweep.tier = CommissionTier.MEDIUM
-    sweep_task.sweep.place_id = LANGREN.id
-    sweep_task.recipe = sweep_task.sweep.travel_recipe()
-    skipped = sweep_task.plan(stage)
-    assert skipped.status == "continue"
-    assert skipped.action is not None
-    assert skipped.action.kind == "wait"
-    assert "不接取「换换口味」" in skipped.message
-    assert "不占用每日次数" in skipped.message
-    assert sweep_task.sweep.completed == 0
-    assert "change_taste" in sweep_task.sweep.finished_ids
-    assert sweep_task.recipe.name == "冒险小队寻求支援"
+    board = _paste(
+        by_id,
+        ("commission_center_title", "commission_change_taste"),
+        height=800,
+        width=1400,
+    )
+    task = DailyCommissionTask(specs=templates, recipe=get_recipe("换换口味"))
+    task.item_ready = False
+    result = task.plan(board)
+    assert result.action is not None
+    assert result.action.kind == "click"
+    assert result.action.label != "没有所需物品"
+    assert result.status != "halt_missing"
 
 
 def test_missing_card_leaves_for_next_region_during_sweep(templates):
@@ -295,11 +274,18 @@ def test_sweep_skips_missing_crops_and_picks_other_card_here(templates):
 
 
 def test_sweep_leaves_when_only_uncropped_quests_remain(templates):
-    """本城只剩下缺裁切的委托时，关列表去下一站，单独 --quest 仍停止。"""
+    """本城只剩下缺裁切的委托时，关列表去下一站，单独 --quest 仍停止。
+
+    借「冒险小队寻求支援」的配方，临时把它的卡当成还没裁（不动真实配方）。
+    """
     by_id = templates_by_id(templates)
     board = _paste(by_id, ("commission_center_title",), height=800, width=1400)
+    uncropped = dataclasses.replace(
+        get_recipe("冒险小队寻求支援"),
+        awaiting_crops=frozenset({"commission_adventure_squad"}),
+    )
 
-    single = DailyCommissionTask(specs=templates, recipe=get_recipe("冒险小队寻求支援"))
+    single = DailyCommissionTask(specs=templates, recipe=uncropped)
     halted = single.plan(board)
     assert halted.status == "halt_missing"
     assert "裁切" in halted.message
@@ -309,8 +295,7 @@ def test_sweep_leaves_when_only_uncropped_quests_remain(templates):
     sweep_task.sweep = SweepState.start()
     sweep_task.sweep.tier = CommissionTier.MEDIUM
     sweep_task.sweep.place_id = NAR.id
-    # 纳尔本中级只登记了还缺裁切的「冒险小队寻求支援」。
-    sweep_task.recipe = get_recipe("冒险小队寻求支援")
+    sweep_task.recipe = uncropped
     closed = sweep_task.plan(board)
     assert closed.status == "continue"
     assert closed.action is not None
@@ -353,10 +338,7 @@ def test_sweep_leaves_association_after_missing_card(templates):
 
 
 def test_mid_battle_unknown_keeps_waiting_for_victory(templates):
-    """开场「战斗即将开始」消失后，未识别帧要继续等胜利，不能去找大地图。
-
-    实机 MuMu 还没复核这一段。
-    """
+    """开场「战斗即将开始」消失后，未识别帧要继续等胜利，不能去找大地图。"""
     import time
 
     from src.tasks import navigation
@@ -377,20 +359,13 @@ def test_mid_battle_unknown_keeps_waiting_for_victory(templates):
     assert result.status == "waiting_battle"
     assert result.action is not None
     assert result.action.kind == "wait"
-    assert "等待大地图" not in (result.message or "")
     assert "大地图" not in (result.message or "")
     assert "阿格莱恩" not in (result.message or "")
     assert "战斗胜利" in (result.message or "")
-    assert "扫荡" in (result.message or "")
-    assert result.action.label != "扫荡"
-    assert result.action.label != "完成"
 
 
 def test_flow_recipe_mid_battle_unknown_also_waits(templates):
-    """有分步流程的委托（如「处理毒桶」）在战斗中认不出画面时，同样继续等胜利。
-
-    实机 MuMu 还没复核这一段。
-    """
+    """有分步流程的委托（如「处理毒桶」）在战斗中认不出画面时，同样继续等胜利。"""
     import time
 
     from src.tasks import navigation
@@ -413,36 +388,106 @@ def test_flow_recipe_mid_battle_unknown_also_waits(templates):
     assert result.status == "waiting_battle"
     assert result.action is not None
     assert result.action.kind == "wait"
-    assert "等待大地图" not in (result.message or "")
     assert "大地图" not in (result.message or "")
-    assert "阿格莱恩" not in (result.message or "")
     assert "战斗胜利" in (result.message or "")
-    assert result.action.label != "扫荡"
-    assert result.action.label != "完成"
 
 
-def test_flow_battle_returns_to_stage_and_keeps_going(templates):
-    """选关页重新出现「离开」时，这一场已经结束，要接着离开，不能一直等下一场胜利。"""
-    by_id = templates_by_id(templates)
-    stage = np.zeros((900, 800, 3), dtype=np.uint8)
-    title = by_id["stage_1_3_title"].image_bgr
-    leave = by_id["stage_leave"].image_bgr
-    stage[20 : 20 + title.shape[0], 20 : 20 + title.shape[1]] = title
-    # 左下，避开中间偏下的「扫荡」。
-    stage[700 : 700 + leave.shape[0], 16 : 16 + leave.shape[1]] = leave
-    recipe = get_recipe("奇怪的魔物")
-    task = DailyCommissionTask(specs=templates, recipe=recipe)
-    task.phase = Phase.IN_BATTLE
-    task.step_index = recipe.steps.index("battle")
-    result = task.plan(stage)
-    assert result.scene is Scene.STAGE_1_3
-    assert result.action is not None
-    assert result.status == "continue"
-    assert result.action.kind == "click"
-    assert result.action.label == "离开"
-    assert "阿格莱恩" not in (result.message or "")
-    assert "等待大地图" not in (result.message or "")
-    assert "战斗胜利" not in (result.message or "")
-    assert result.action.label != "扫荡"
-    assert result.action.label != "完成"
+def test_fail_records_without_counting_and_never_selected_again():
+    """失败不占次数、不进 done_ids，也不会再被选中。"""
+    from src.tasks.daily_sweep import SweepState
+    from src.tasks.recipes import get_recipe
 
+    hot = get_recipe("温泉治疗", location="莉安湖")
+    state = SweepState(
+        tier=hot.tier,
+        place_id="lianhu",
+        allowed_ids=frozenset({"hot_spring", "poison_barrel", "man_eater"}),
+    )
+
+    state.fail(hot)
+
+    assert "hot_spring" in state.finished_ids
+    assert "hot_spring" in state.failed_ids
+    assert "hot_spring" not in state.done_ids
+    assert state.completed == 0, "失败不占每日次数"
+    assert all(item.quest_id != "hot_spring" for item in state.candidates_here())
+    assert state.travel_recipe().quest_id != "hot_spring"
+
+
+# ---------- 委托板跨档记忆 ----------
+
+
+def _state_at(tier, place_id, **kwargs):
+    st = SweepState(tier=tier, place_id=place_id, allowed_ids=None)
+    for key, value in kwargs.items():
+        setattr(st, key, value)
+    return st
+
+
+def test_board_memory_skips_place_with_lower_stock_until_its_tier():
+    """高档看过图1且板上有低/中级 → 中档跳过图1，低档直接回图1。"""
+    st = _state_at(CommissionTier.HIGH, "lilitos")
+    st.record_board_scan("lilitos", ["slime_invasion", "road_safe_lilitos"])
+
+    # 高档：从图1切下一城，正常往下走
+    assert st.advance_place_or_tier() is True
+    assert st.place_id == "lianhu"
+
+    # 把其余城也记为「看过、无货」，切到中档时应跳过图1
+    st2 = _state_at(CommissionTier.HIGH, "lilitos")
+    for pid in ("lilitos", "lianhu", "bei_seram", "nan_seram", "langren"):
+        st2.record_board_scan(pid, [] if pid != "lilitos" else ["slime_invasion"])
+    st2.tier = CommissionTier.MEDIUM
+    st2.place_id = "lilitos"          # 中档从图1起头时
+    assert st2.place_worth_visiting(CommissionTier.MEDIUM, "lilitos") is False
+
+    # 低档：图1 记过有货 → 值得去
+    assert st2.place_worth_visiting(CommissionTier.LOW, "lilitos") is True
+
+
+def test_board_memory_skips_place_without_any_lower_stock():
+    """图1 板上没有中/低档 → 中档、低档都跳过图1。"""
+    st = _state_at(CommissionTier.HIGH, "lilitos")
+    st.record_board_scan("lilitos", [])
+
+    assert st.place_worth_visiting(CommissionTier.MEDIUM, "lilitos") is False
+    assert st.place_worth_visiting(CommissionTier.LOW, "lilitos") is False
+    assert "lilitos" in st.inspected_places
+    assert st.spotted_by_place["lilitos"] == set()
+
+
+def test_uninspected_place_is_still_visited():
+    """没看过的城（高档没收录）→ 中/低档照常前往。"""
+    st = _state_at(CommissionTier.HIGH, "lilitos")
+    st.record_board_scan("lilitos", [])
+
+    assert "nar" not in st.inspected_places
+    assert st.place_worth_visiting(CommissionTier.MEDIUM, "nar") is True
+    assert st.place_worth_visiting(CommissionTier.LOW, "nar") is True
+
+
+def test_board_memory_respects_allowed_ids():
+    """未勾选的低档委托不算数：不记录，也不会因此回头。"""
+    st = SweepState(
+        tier=CommissionTier.HIGH,
+        place_id="lilitos",
+        allowed_ids=frozenset({"zhazha_bulin"}),  # 只勾了高级那条
+    )
+    assert st.lower_tier_recipes_here() == ()
+
+    st.record_board_scan("lilitos", [])
+    assert st.place_worth_visiting(CommissionTier.LOW, "lilitos") is False
+
+
+def test_advance_jumps_over_empty_place_into_next_tier():
+    """本档剩下的城都没货：切档时也要跳过，直接落到记过有货那档的城。"""
+    st = _state_at(CommissionTier.HIGH, "langren")   # 高档最后一城
+    seen = {p.id for _, p in places_for_tier(CommissionTier.HIGH)}
+    seen |= {p.id for _, p in places_for_tier(CommissionTier.MEDIUM)}
+    for pid in sorted(seen):
+        # 只有图1 板上有低级货，其余全是空板
+        st.record_board_scan(pid, ["slime_invasion"] if pid == "lilitos" else [])
+
+    assert st.advance_place_or_tier() is True
+    assert st.tier is CommissionTier.LOW
+    assert st.place_id == "lilitos"

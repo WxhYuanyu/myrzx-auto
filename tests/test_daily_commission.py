@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import numpy as np
 
+from src import config
+from src.tasks import verbs
 from src.tasks.daily_commission import DailyCommissionTask, Phase
-from src.vision.types import Scene
+from src.tasks.base import PlannedAction, StepResult
+from src.tasks.daily_sweep import SweepState
+from src.tasks.recipes import get_recipe
+from src.vision.types import Box, Match, Scene
 from tests.conftest import WALKTHROUGH_ORDER
 
 
@@ -27,14 +36,12 @@ def test_full_known_path_through_bubble(screens, templates):
 
     association = task.plan(screens["association"])
     assert association.scene is Scene.ASSOCIATION
-    assert association.status == "continue"
     assert association.action is not None
-    assert association.action.kind == "click"
-    assert association.action.label == "委托"
+    assert association.action.kind == "halt"
+    assert association.action.label == "已到协会"
     assert association.action.label != "离开"
     assert association.action.label != "接收"
-    assert association.action.x is not None
-    assert "委托中心" in (association.action.message or "")
+    assert association.action.x is None
 
     listing = task.plan(screens["commission"])
     assert listing.scene is Scene.COMMISSION_LIST
@@ -182,12 +189,11 @@ def test_walkthrough_full_path(walkthrough, templates):
     assert by_name["wt_city"].action.label == "协会"
     arrived = by_name["wt_association"]
     assert arrived.action is not None
-    assert arrived.action.kind == "click"
-    assert arrived.action.label == "委托"
+    assert arrived.action.kind == "halt"
+    assert arrived.action.label == "已到协会"
     assert arrived.action.label != "离开"
     assert arrived.action.label != "接收"
-    assert arrived.action.x is not None
-    assert "委托中心" in (arrived.action.message or "")
+    assert arrived.action.x is None
     assert by_name["wt_commission_list"].action.label == "喳喳布林入侵"
 
     accept = by_name["wt_quest_detail"]
@@ -276,3 +282,302 @@ def test_walkthrough_full_path(walkthrough, templates):
             assert "扫荡" not in (result.action.label or "")
         if name == "wt_battle":
             assert result.action is None or result.action.kind != "click"
+
+
+# ---------- 委托卡标题核对（防把别的委托当成本条） ----------
+
+
+class _CardOcr:
+    """假的 OCR：只实现核对标题用的 read_text，并记录裁到了多大一块。"""
+
+    def __init__(self, lines: list[str]) -> None:
+        self.lines = lines
+        self.crops: list[tuple[int, int]] = []
+
+    def read_text(self, image_bgr):
+        self.crops.append(image_bgr.shape[:2])
+        return [(text, 0.98) for text in self.lines]
+
+    def find_text(self, image_bgr, text):
+        # 寻路帧可能问地名，这里只记录不推理（等价于「没读到」）
+        return []
+
+
+def _stub_task(ocr, card_id="commission_zhazha_bulin", label="喳喳布林入侵", score=0.782):
+    match = Match(card_id, label, None, "click_only", Box(60, 700, 300, 60), score, 2.2)
+    return SimpleNamespace(
+        ocr=ocr,
+        by_id={card_id: SimpleNamespace(label=label)},
+        recipe=SimpleNamespace(card_template=card_id, name=label),
+        _require=lambda image, template_id: match,
+    )
+
+
+def test_card_title_guard_blocks_other_commission():
+    """step-0008 那种：喳喳卡 0.782 命中，但同位置实际是「保证商路畅通」→ 不点。"""
+    ocr = _CardOcr(["保证商路畅通"])
+    image = np.zeros((1920, 1080, 3), dtype=np.uint8)
+
+    assert verbs.match_commission_card(_stub_task(ocr), image, "commission_zhazha_bulin") is None
+    # 只裁这一张卡的小框，不做整屏 OCR
+    assert len(ocr.crops) == 1
+    height, width = ocr.crops[0]
+    assert height < 200 and width < 400
+
+
+def test_card_title_guard_allows_truncated_eager_title():
+    """热情那张：OCR 只读出截断且没有引号的「热情的冒险」→ 放行。"""
+    assert verbs.card_title_matches("“热情”的冒险者", "热情的冒险") is True
+    assert verbs.card_title_matches("喳喳布林入侵", "保证商路畅通") is False
+
+    ocr = _CardOcr(["热情的冒险"])
+    image = np.zeros((1920, 1080, 3), dtype=np.uint8)
+    task = _stub_task(ocr, card_id="commission_eager_adventurer", label="“热情”的冒险者", score=0.9)
+    assert verbs.match_commission_card(task, image, "commission_eager_adventurer") is not None
+
+
+def test_card_title_guard_without_ocr_keeps_template_hit():
+    image = np.zeros((1920, 1080, 3), dtype=np.uint8)
+    task = _stub_task(None)
+    assert verbs.match_commission_card(task, image, "commission_zhazha_bulin") is not None
+
+
+def test_zhazha_card_threshold_is_085():
+    manifest = json.loads(Path(config.TEMPLATE_MANIFEST).read_text(encoding="utf-8"))
+    rows = {row["id"]: row for row in manifest["templates"]}
+    assert rows["commission_zhazha_bulin"].get("threshold") == 0.85
+    # 别的卡阈值不动
+    assert rows["commission_eager_adventurer"].get("threshold") == 0.82
+
+
+def test_normal_frames_do_not_run_ocr(screens, templates):
+    """城区等普通帧：不许跑 OCR（只靠模板）。"""
+    ocr = _CardOcr(["不该被读到"])
+    task = DailyCommissionTask(specs=templates, ocr=ocr)
+
+    task.plan(screens["city_explore"])
+
+    assert ocr.crops == [], "普通帧不该裁图跑 OCR"
+
+
+# ---------- 扫城：单条失败 → 记失败 → 换下一条继续 ----------
+
+
+def _sweep_task(quest: str = "hot_spring", allowed: set[str] | None = None):
+    recipe = get_recipe("温泉治疗", location="莉安湖")
+    task = DailyCommissionTask(specs=[], recipe=recipe)
+    task.sweep = SweepState(
+        tier=recipe.tier,
+        place_id="lianhu",
+        allowed_ids=frozenset(allowed or {"hot_spring", "poison_barrel", "man_eater"}),
+    )
+    return task
+
+
+def _halt(scene=Scene.UNKNOWN) -> StepResult:
+    return StepResult(
+        scene=scene,
+        reason="测试失败",
+        matches=[],
+        action=PlannedAction(kind="halt", label="未找到小孩", message="找不到小孩"),
+        status="halt_missing",
+        message="找不到小孩",
+    )
+
+
+def test_sweep_halt_mid_quest_marks_failed_and_switches_to_next(templates):
+    """地区图上失败：记失败、换同城下一条，交给现有导航点「回程」退回。"""
+    import cv2
+    from pathlib import Path
+
+    task = DailyCommissionTask(
+        specs=templates, recipe=get_recipe("温泉治疗", location="莉安湖")
+    )
+    task.sweep = SweepState(
+        tier=task.recipe.tier,
+        place_id="lianhu",
+        allowed_ids=frozenset({"hot_spring", "poison_barrel", "man_eater"}),
+    )
+    task.phase = Phase.GO_STAGE
+    image = cv2.imread(str(Path("tests/fixtures/lianhu_region_1080.png")))
+    assert image is not None
+
+    step = task._maybe_skip_failed_sweep_quest(image, _halt())
+
+    assert "hot_spring" in task.sweep.failed_ids
+    assert "hot_spring" in task.sweep.finished_ids
+    assert task.sweep.completed == 0, "失败不占次数"
+    assert task.recipe.quest_id != "hot_spring", "应换到下一条"
+    assert task.phase is Phase.ACCEPT
+    assert step.status != "halt_missing", "不能整轮停下"
+    assert step.action is not None and step.action.kind == "click"
+    assert "失败" in (step.message or "")
+
+
+def test_sweep_recover_from_stuck_switches_to_next():
+    task = _sweep_task()
+    task.phase = Phase.GO_STAGE
+
+    assert task.recover_from_stuck() is True
+    assert "hot_spring" in task.sweep.failed_ids
+    assert task.recipe.quest_id != "hot_spring"
+    assert task.phase is Phase.ACCEPT
+
+
+def test_sweep_halt_during_accept_still_stops():
+    """接取/寻路阶段自己 halt：整轮停住，不能跳过。"""
+    task = _sweep_task()
+    task.phase = Phase.ACCEPT
+
+    step = task._maybe_skip_failed_sweep_quest(np.zeros((1920, 1080, 3), dtype=np.uint8), _halt())
+
+    assert step.status == "halt_missing"
+    assert task.sweep.failed_ids == set()
+    assert task.recipe.quest_id == "hot_spring"
+
+
+def test_sweep_halt_in_battle_still_stops():
+    """战斗里卡住没有安全撤出按钮：整轮停住。"""
+    task = _sweep_task()
+    task.phase = Phase.IN_BATTLE
+
+    step = task._maybe_skip_failed_sweep_quest(np.zeros((1920, 1080, 3), dtype=np.uint8), _halt())
+
+    assert step.status == "halt_missing"
+    assert task.sweep.failed_ids == set()
+    assert task.recover_from_stuck() is False
+
+
+def test_non_sweep_halt_behaves_as_before():
+    task = DailyCommissionTask(specs=[], recipe=get_recipe("温泉治疗", location="莉安湖"))
+    task.phase = Phase.GO_STAGE
+
+    step = task._maybe_skip_failed_sweep_quest(np.zeros((1920, 1080, 3), dtype=np.uint8), _halt())
+
+    assert step.status == "halt_missing"
+
+
+def _need_next_screen() -> StepResult:
+    return StepResult(
+        scene=Scene.UNKNOWN,
+        reason="还没看到带气泡的小孩",
+        matches=[],
+        action=PlannedAction(kind="halt", label="等下一屏", message="还没看到带任务气泡的小孩"),
+        status="halt_need_next_screen",
+        message="还没看到带任务气泡的小孩",
+    )
+
+
+def test_sweep_halt_need_next_screen_marks_failed_and_continues(templates):
+    """halt_need_next_screen（缺小孩/气泡）也要算单条失败并换下一条。"""
+    import cv2
+    from pathlib import Path
+
+    task = DailyCommissionTask(
+        specs=templates, recipe=get_recipe("温泉治疗", location="莉安湖")
+    )
+    task.sweep = SweepState(
+        tier=task.recipe.tier,
+        place_id="lianhu",
+        allowed_ids=frozenset({"hot_spring", "poison_barrel", "man_eater"}),
+    )
+    task.phase = Phase.GO_STAGE
+    image = cv2.imread(str(Path("tests/fixtures/lianhu_region_1080.png")))
+    assert image is not None
+
+    step = task._maybe_skip_failed_sweep_quest(image, _need_next_screen())
+
+    assert "hot_spring" in task.sweep.failed_ids
+    assert "hot_spring" in task.sweep.finished_ids
+    assert task.sweep.completed == 0
+    assert task.recipe.quest_id != "hot_spring"
+    assert task.sweep.place_id == "lianhu", "本城还有候选，应该留在本城"
+    assert task.phase is Phase.ACCEPT
+    assert step.status != "halt_need_next_screen"
+    assert step.action is not None and step.action.kind == "click"
+
+
+def test_sweep_fail_without_local_candidates_advances_place(templates):
+    """本城没有别的候选：切到下一城继续，不要整轮停下。"""
+    import cv2
+    from pathlib import Path
+
+    task = DailyCommissionTask(
+        specs=templates, recipe=get_recipe("喳喳布林入侵", location="王城莉莉托斯")
+    )
+    task.sweep = SweepState(
+        tier=task.recipe.tier,
+        place_id="lilitos",
+        allowed_ids=frozenset({"zhazha_bulin", "hot_spring", "poison_barrel", "man_eater"}),
+    )
+    task.phase = Phase.GO_STAGE
+    image = cv2.imread(str(Path("tests/fixtures/lianhu_region_1080.png")))
+    assert image is not None
+
+    step = task._maybe_skip_failed_sweep_quest(image, _need_next_screen())
+
+    assert "zhazha_bulin" in task.sweep.failed_ids
+    assert task.sweep.place_id != "lilitos", "本城没候选，应切下一城"
+    assert task.recipe.quest_id in {"hot_spring", "poison_barrel", "man_eater"} or (
+        task.recipe.location is not None and task.recipe.location.id == task.sweep.place_id
+    )
+    assert task.phase is Phase.ACCEPT
+    assert step.status != "halt_need_next_screen"
+
+
+def test_reset_quest_state_clears_only_this_quest():
+    """切下一条时清掉本条运行状态，别动扫城/刷新视角的字段。"""
+    task = _sweep_task()
+    task.phase = Phase.GO_STAGE
+    task.step_index = 5
+    task.step_armed = True
+    task.node_selected = True
+    task.fights_done = 2
+    task.battle_started_at = 123.0
+    task.victory_counted = True
+    task.loot_claimed = True
+    task.loot_kind = "battle"
+    task.talked_to_own_npc = True
+    task.closing_skip_done = True
+    task.awaiting_enter = True
+    task.receive_clicks = 3
+    task._find_4_21_swipes = 2
+    # 跨条字段
+    task.auto_sweep = True
+    task.refresh_view_place = task.recipe.location
+    task.refresh_view_explored = True
+
+    task._reset_quest_state()
+
+    assert task.step_index == 0 and task.step_armed is False and task.node_selected is False
+    assert task.fights_done == 0
+    assert task.battle_started_at is None
+    assert task.victory_counted is False
+    assert task.loot_claimed is False
+    assert task.loot_kind is None
+    assert task.talked_to_own_npc is False
+    assert task.closing_skip_done is False
+    assert task.awaiting_enter is False
+    assert task.receive_clicks == 0
+    assert task._find_4_21_swipes == 0
+
+    assert task.auto_sweep is True
+    assert task.sweep is not None
+    assert task.refresh_view_place is task.recipe.location
+    assert task.refresh_view_explored is True
+
+
+def test_sweep_switch_recipe_resets_battle_progress():
+    """切下一条后不会带着上一条的战斗进度（fights_done 等）。"""
+    task = _sweep_task()
+    task.phase = Phase.GO_STAGE
+    task.fights_done = 2
+    task.victory_counted = True
+    task.loot_claimed = True
+
+    assert task._record_sweep_failure() is True
+
+    assert task.recipe.quest_id != "hot_spring"
+    assert task.fights_done == 0
+    assert task.victory_counted is False
+    assert task.loot_claimed is False

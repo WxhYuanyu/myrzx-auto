@@ -1,0 +1,24 @@
+# 可选 OCR 依赖（项目主依赖不要求安装本文件，没装 OCR 时仍可运行项目与原有测试）
+#
+# 安装步骤（在项目 venv 中）：
+#   .venv\Scripts\python.exe -m pip install -r requirements-ocr.txt
+# 注意：rapidocr-onnxruntime 可能会自动拉入 opencv-python（非 headless）。
+# 本项目只保留 opencv-python-headless，不要两套并存。已验证可与本 OCR 栈
+# 共存的版本是 opencv-python-headless==5.0.0.93（headless 由主依赖
+# requirements.txt 提供，本文件不安装它）。若 pip 自动装上了 opencv-python，
+# 请只卸载它、保留 headless：
+#   .venv\Scripts\python.exe -m pip uninstall -y opencv-python
+# 若卸载后 import cv2 失败，常见原因是两套包共用的 cv2/ 目录被删空。
+# 不要重建 venv，用下面命令强制重装已验证的 headless 版本即可恢复：
+#   .venv\Scripts\python.exe -m pip install --force-reinstall --no-deps opencv-python-headless==5.0.0.93
+# 无需升级 headless；5.0.0.93 已通过全部测试。
+
+rapidocr-onnxruntime==1.4.4
+onnxruntime==1.32.0
+pyclipper==1.4.0
+shapely==2.2.0
+PyYAML==6.0.4
+protobuf==7.36.2
+tqdm==4.70.1
+six==1.17.0
+flatbuffers==25.12.19

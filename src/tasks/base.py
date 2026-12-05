@@ -30,6 +30,7 @@ class PlannedAction:
     message: str = ""
     delay_sec: float | None = None
     hold_ms: int | None = None
+    confirm_gone: bool = False
 
     def brief(self) -> str:
         if self.kind == "click" and self.x is not None and self.y is not None:
@@ -37,7 +38,9 @@ class PlannedAction:
                 text = f"稍微按住「{self.label}」@ ({self.x}, {self.y}) {self.hold_ms / 1000:.1f}秒"
             else:
                 text = f"点击「{self.label}」@ ({self.x}, {self.y})"
-            if self.delay_sec:
+            if self.confirm_gone:
+                text += "，随后等待右下「出门」从底栏消失"
+            elif self.delay_sec:
                 text += f"，随后等待 {self.delay_sec:.1f} 秒"
             return text
         if self.kind == "swipe" and None not in (self.x, self.y, self.x2, self.y2):
@@ -81,8 +84,48 @@ class TaskBase:
     def __init__(self) -> None:
         self.log = logging.getLogger(f"myrzx.task.{self.name}")
 
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        original = cls.__dict__.get("plan")
+        if original is None or getattr(original, "_shared_ranch_wrapped", False):
+            return
+
+        def plan(self, image_bgr, *args, **kwargs):
+            ranch = self.maybe_leave_ranch(image_bgr)
+            if ranch is not None:
+                return ranch
+            return original(self, image_bgr, *args, **kwargs)
+
+        plan._shared_ranch_wrapped = True
+        plan.__name__ = "plan"
+        plan.__doc__ = original.__doc__
+        plan.__wrapped__ = original
+        cls.plan = plan
+
     def plan(self, image_bgr: np.ndarray) -> StepResult:
         raise NotImplementedError
+
+    def maybe_leave_ranch(self, image_bgr: np.ndarray, clf: object | None = None) -> StepResult | None:
+        """任何任务、任何阶段：认出牧场「出门」就先离开。
+
+        这和退回大地图一样，是共用导航，不只在起步或某条任务线里处理。
+        只点右下「出门」，不要点「培育室」「管理」或「战阵」。
+        """
+        if not hasattr(self, "_require") or not hasattr(self, "_click_result"):
+            return None
+        if not hasattr(self, "_match_cache"):
+            self._match_cache = {}
+        if clf is None:
+            from src.vision.classify import Classification
+
+            clf = Classification(
+                scene=Scene.UNKNOWN,
+                reason="共用导航检查牧场「出门」",
+                matches=[],
+            )
+        from src.tasks import verbs
+
+        return verbs.leave_ranch(self, image_bgr, clf)
 
     def press_and_confirm(
         self,

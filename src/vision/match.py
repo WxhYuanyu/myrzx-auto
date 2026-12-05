@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
 import cv2
 import numpy as np
 
 from src import config
-from src.vision.ocr import OcrProvider, merge_matches
+from src.vision.ocr import OcrError, OcrProvider, merge_matches
 from src.vision.templates import TemplateSpec
 from src.vision.types import Box, Match
+
+logger = logging.getLogger("myrzx.vision.match")
 
 # 同一张图会被 classify / plan 反复匹配，缓存灰度图和缩小图。
 _IMAGE_CACHE: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray | None, int]] = {}
@@ -41,8 +44,10 @@ def match_template(
 
     if use_default_scales:
         fast = tuple(dict.fromkeys(config.FAST_SCALES))
-        # 1080x1920 实走图上，旧的小裁切模板只需要约 2.2 倍；
-        # 不再扫 1.0 和 0.4–0.7，以免每张全屏图浪费大量匹配时间。
+        band = tuple(config.DEFAULT_SCALE_BAND)
+        # 1080x1920 实走图上，旧的小裁切模板通常要 ~2.2 倍，先把 2.2 档扫一遍；
+        # 但默认尺度带（0.8–1.2）要保留在后续阶段，避免「模板比目标略小、需要
+        # 放大到约 1.2」时被这层提速过滤掉。
         if min(img_w, img_h) >= 900 and max(tmpl_w, tmpl_h) < 400:
             fast = tuple(s for s in fast if s >= 1.75)
             if not fast:
@@ -52,7 +57,10 @@ def match_template(
             for s in requested
             if s not in fast
             and not (
-                min(img_w, img_h) >= 900 and max(tmpl_w, tmpl_h) < 400 and s < 1.75
+                min(img_w, img_h) >= 900
+                and max(tmpl_w, tmpl_h) < 400
+                and s < 1.75
+                and s not in band
             )
         )
         phases: tuple[tuple[float, ...], ...] = (fast, rest) if rest else (fast,)
@@ -139,6 +147,25 @@ def match_template(
     return _nms(candidates, iou_threshold=0.4)[:max_results]
 
 
+def _scales_for(spec: TemplateSpec, scales: Sequence[float] | None) -> tuple[float, ...] | None:
+    """调用方指定尺度就照用；否则把默认尺度带与模板自带尺度取并集。
+
+    关键点：模板自己写了 scales 时也要带上 DEFAULT_SCALE_BAND（含 0.8–1.2），
+    免得「模板比画面目标略小、需要放大到约 1.2」的情况永远搜不到。
+    模板自带的其他特殊档（0.4–0.7、2.2 等）全部保留，只做去重不删。
+    """
+    if scales is not None:
+        return tuple(dict.fromkeys(float(s) for s in scales))
+    if spec.scales is None:
+        # 没有自带尺度：沿用全局默认（含 2.2 快速档的那套逻辑）。
+        return None
+    merged: list[float] = list(config.DEFAULT_SCALE_BAND)
+    for value in spec.scales:
+        if value not in merged:
+            merged.append(float(value))
+    return tuple(merged)
+
+
 def find_template(
     image_bgr: np.ndarray,
     spec: TemplateSpec,
@@ -147,22 +174,58 @@ def find_template(
     scales: Sequence[float] | None = None,
     ocr: OcrProvider | None = None,
 ) -> Match | None:
-    """查找单个已命名模板，可选地与 OCR 结果合并后取最高分。"""
+    """查找单个已命名模板，可选地与 OCR 结果合并后取最高分。
+
+    spec.roi 有值时只在这块范围里找（比例坐标按整图缩放），命中框会加回偏移。
+    """
     eff_threshold = threshold if threshold is not None else spec.threshold
-    eff_scales = scales if scales is not None else spec.scales
+    eff_scales = _scales_for(spec, scales)
+    search, offset_x, offset_y = _roi_view(image_bgr, spec.roi)
     raw = match_template(
-        image_bgr,
+        search,
         spec.image_bgr,
         threshold=eff_threshold,
         scales=eff_scales,
         max_results=1,
     )
-    template_matches = [_to_match(spec, box, score, scale) for box, score, scale in raw]
+    template_matches = [
+        _to_match(spec, _shift_box(box, offset_x, offset_y), score, scale)
+        for box, score, scale in raw
+    ]
     ocr_matches: list[Match] = []
     if ocr is not None:
-        ocr_matches = ocr.find_text(image_bgr, spec.label)
+        try:
+            ocr_matches = ocr.find_text(image_bgr, spec.label)
+        except OcrError as exc:
+            # 引擎异常与「图上没这行字」要分开：这里只降级成「OCR 不参与」，
+            # 模板结果照常返回，但不假装成「确认没找到」。
+            logger.warning("OCR 引擎异常，本次仅用模板结果（%s）：%s", spec.id, exc)
+            ocr_matches = []
     merged = merge_matches(template_matches, ocr_matches)
     return merged[0] if merged else None
+
+
+def _roi_view(
+    image_bgr: np.ndarray, roi: tuple[float, float, float, float] | None
+) -> tuple[np.ndarray, int, int]:
+    """把 roi 比例换成像素窗口；没有 roi 就返回整图和零偏移。"""
+    if roi is None:
+        return image_bgr, 0, 0
+    height, width = image_bgr.shape[:2]
+    x0 = max(0, min(width - 1, int(round(roi[0] * width))))
+    y0 = max(0, min(height - 1, int(round(roi[1] * height))))
+    x1 = max(x0 + 1, min(width, int(round(roi[2] * width))))
+    y1 = max(y0 + 1, min(height, int(round(roi[3] * height))))
+    window = image_bgr[y0:y1, x0:x1]
+    if window.size == 0 or min(window.shape[:2]) < 8:
+        return image_bgr, 0, 0
+    return window, x0, y0
+
+
+def _shift_box(box: Box, dx: int, dy: int) -> Box:
+    if not dx and not dy:
+        return box
+    return Box(box.x + dx, box.y + dy, box.w, box.h)
 
 
 def find_all_templates(

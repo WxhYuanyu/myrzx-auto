@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import logging
+import time
 from typing import Any
 
 from src import config
@@ -17,6 +19,8 @@ from src.tasks.base import PlannedAction, StepResult
 from src.tasks.phase import Phase
 from src.vision.match import find_template
 from src.vision.types import Box, Match, Scene
+
+logger = logging.getLogger(__name__)
 
 # 「“热情”的冒险者」标题是主信号。分数略低时，用这张卡上的头像、紧急、
 # 说明和奖励确认，确认不了就不点别的卡。阈值只对这一张卡，不改全局。
@@ -102,11 +106,96 @@ def open_commission_board(task: Any, image: Any, clf: Any) -> StepResult:
 
 
 def match_commission_card(task: Any, image: Any, card_id: str | None = None) -> Match | None:
-    """按卡片 id 找委托。热情这张会用辅助特征，其他卡仍只认自己的标题。"""
+    """按卡片 id 找委托。热情这张会用辅助特征，其他卡仍只认自己的标题。
+
+    模板命中后用 OCR 核对这一张卡标题上的小框：同位置上如果是另一张委托，
+    分数偶尔会过线（例如「保证商路畅通」位置上的喳喳卡 0.782），核对不上就当没命中。
+    """
     card_id = card_id or task.recipe.card_template
     if card_id == _EAGER_CARD:
-        return _find_eager_card(task, image)
-    return task._require(image, card_id)
+        match = _find_eager_card(task, image)
+    else:
+        match = task._require(image, card_id)
+    return _guard_card_title(task, image, card_id, match)
+
+
+# 核对标题时向外扩一点，别把字边切掉。
+_CARD_TITLE_PAD = 8
+# 目标和实际读到的最长公共子序列比例，低于这个就当成「另一张委托」。
+_CARD_TITLE_MIN_RATIO = 0.6
+
+
+def _core_chars(text: str) -> str:
+    """只留汉字和字母数字：去掉引号、标点、空白，方便部分重合比较。"""
+    return "".join(ch for ch in (text or "") if ch.isalnum())
+
+
+def _lcs_len(a: str, b: str) -> int:
+    if not a or not b:
+        return 0
+    prev = [0] * (len(b) + 1)
+    for ch in a:
+        cur = [0]
+        for index, other in enumerate(b, start=1):
+            cur.append(prev[index - 1] + 1 if ch == other else max(prev[index], cur[-1]))
+        prev = cur
+    return prev[-1]
+
+
+def card_title_matches(target: str, read: str) -> bool:
+    """标题核对：按核心字的最长公共子序列判断，截断的识别结果也能放行。"""
+    want = _core_chars(target)
+    got = _core_chars(read)
+    if not want or not got:
+        return True
+    shared = _lcs_len(want, got)
+    return shared / max(1, min(len(want), len(got))) >= _CARD_TITLE_MIN_RATIO
+
+
+def _card_target_name(task: Any, card_id: str) -> str:
+    spec = getattr(task, "by_id", {}).get(card_id)
+    label = getattr(spec, "label", "") if spec is not None else ""
+    if label:
+        return label
+    recipe = getattr(task, "recipe", None)
+    return getattr(recipe, "name", "") or ""
+
+
+def _guard_card_title(task: Any, image: Any, card_id: str, match: Match | None) -> Match | None:
+    """模板命中后，只对这一张卡的标题小框做一次 OCR 核对。没 OCR / 读不出就放行。"""
+    if match is None:
+        return None
+    ocr = getattr(task, "ocr", None)
+    reader = getattr(ocr, "read_text", None) if ocr is not None else None
+    if reader is None:
+        return match
+    target = _card_target_name(task, card_id)
+    if not target:
+        return match
+    height, width = image.shape[:2]
+    x0 = max(0, int(match.box.x) - _CARD_TITLE_PAD)
+    y0 = max(0, int(match.box.y) - _CARD_TITLE_PAD)
+    x1 = min(width, int(match.box.x2) + _CARD_TITLE_PAD)
+    y1 = min(height, int(match.box.y2) + _CARD_TITLE_PAD)
+    if x1 <= x0 or y1 <= y0:
+        return match
+    try:
+        lines = reader(image[y0:y1, x0:x1]) or []
+    except Exception:  # noqa: BLE001 - OCR 出问题不能挡住正常选卡
+        logger.warning("核对委托卡标题时 OCR 异常，按模板命中处理", exc_info=True)
+        return match
+    read = "".join(text for text, _score in lines).strip()
+    if not _core_chars(read):
+        return match
+    if card_title_matches(target, read):
+        return match
+    logger.info(
+        "模板命中「%s」(%.3f)，但同位置 OCR 读到「%s」，判成另一张委托，不点。",
+        target,
+        match.score,
+        read,
+    )
+    return None
 
 
 def _find_eager_card(task: Any, image: Any) -> Match | None:
@@ -212,17 +301,23 @@ def accept_listed_card(task: Any, image: Any, clf: Any) -> StepResult:
     )
 
 
+MAX_RECEIVE_CLICKS = 3
+
+
 def press_receive(task: Any, image: Any, clf: Any, matches: list[Match]) -> StepResult | None:
     """任务详情上的「接收」。按钮还在就点，不论这一轮是不是已经点过。
 
-    上一帧点过「接收」会把阶段改成已接取；如果详情还在、按钮也还在，
-    说明没有接上，必须再点，不能去点返回离开。
+    点一次不等于接上：这里**不再**把阶段改成已接取，交给调用方在确认
+    「接收」消失之后再改。同一条详情最多点 MAX_RECEIVE_CLICKS 次，
+    到上限返回 None，让上层去等，而不是无限重复点击或直接关详情。
     """
     accept = task._require(image, "quest_accept")
     if accept is None:
         return None
-    if task.phase is Phase.ACCEPT:
-        task.phase = Phase.GO_STAGE
+    clicks = getattr(task, "receive_clicks", 0)
+    if clicks >= MAX_RECEIVE_CLICKS:
+        return None
+    task.receive_clicks = clicks + 1
     return task._click_result(
         Scene.QUEST_DETAIL,
         clf,
@@ -476,9 +571,24 @@ def talk_portrait(
     )
 
 
-def skip_story(task: Any, image: Any, clf: Any, message: str) -> StepResult:
-    """点右上角「跳过剧情」。"""
+def skip_story(
+    task: Any,
+    image: Any,
+    clf: Any,
+    message: str,
+    *,
+    ocr_fallback: bool = False,
+) -> StepResult:
+    """点右上角「跳过剧情」。
+
+    ocr_fallback=True 时，模板对不上再到右上 ROI 用 OCR 读「跳过剧情」补一刀
+    （商店对话背景会让模板分数掉到门槛以下）。读不到就当没读到，不低分硬点。
+    """
     match = best_of(task, image, ("skip_story", "skip_story_tight"))
+    if match is None and ocr_fallback:
+        from src.vision.dialog_bar import read_skip_story_button
+
+        match = read_skip_story_button(image)
     matches = _with(list(clf.matches), match)
     if match is None:
         missing = "已识别为剧情对话，但没有匹配到右上角「跳过剧情」。"
@@ -500,12 +610,15 @@ def open_quest_scroll(
     scene: Scene,
     message: str,
 ) -> StepResult | None:
-    """右上卷轴出现绿勾时，点卷轴本体。不点邮件，也不点背包。"""
+    """右上卷轴出现绿勾时，点卷轴本体。不点邮件，也不点背包。
+
+    绿勾只说明日志里有已完成的委托，不等于当前这条已经做完；
+    所以这里**不改阶段**，阶段由本条自己的对话/跳过流程推进。
+    """
     check = task._require(image, "quest_scroll_check")
     scroll = task._require(image, "quest_scroll_done")
     if check is None and scroll is None:
         return None
-    task.phase = Phase.CLAIM
     target = scroll or check
     assert target is not None
     matches = _with(_with(list(clf.matches), check), scroll)
@@ -595,3 +708,92 @@ def dismiss_loot(
         status="continue",
         message=action.message,
     )
+
+
+RANCH_EXIT_MESSAGE = (
+    "还在牧场。点右下「出门」离开牧场再继续。"
+    "不要点「培育室」「管理」「战阵」「活动」或「大转轮」。"
+)
+RANCH_EXIT_WAIT_MESSAGE = (
+    "已点右下「出门」，等待它从底栏消失后再继续。"
+    "不要点「培育室」「管理」或「战阵」。"
+)
+RANCH_EXIT_TIMEOUT_MESSAGE = (
+    "点了右下「出门」之后，等待时限内它仍在底栏，没有离开牧场。"
+    "已停止，不会反复点击。不要点「培育室」「管理」或「战阵」。"
+)
+
+
+def _reset_template_cache(task: Any, image: Any) -> None:
+    """按当前帧清空模板缓存，避免上一帧的「出门」命中留到动画之后。"""
+    task._match_cache = {}
+    task._match_cache_image_id = id(image)
+
+
+def find_ranch_exit(task: Any, image: Any) -> Match | None:
+    """牧场底栏同时认到「培育室」和右下「出门」时才返回「出门」。所有任务共用。"""
+    exit_match = task._require(image, "ranch_chu_men")
+    marker = task._require(image, "ranch_pei_yu_shi")
+    if exit_match is None or marker is None:
+        return None
+    if exit_match.label != "出门" or marker.label != "培育室":
+        return None
+    x, y = exit_match.box.center
+    height, width = image.shape[:2]
+    if x < width * 0.5 or y < height * 0.7:
+        return None
+    return exit_match
+
+
+def ranch_exit_still_visible(task: Any, image: Any) -> bool:
+    """点过「出门」后轮询：底栏仍同时有右下「出门」和「培育室」。"""
+    _reset_template_cache(task, image)
+    return find_ranch_exit(task, image) is not None
+
+
+def leave_ranch(task: Any, image: Any, clf: Any, message: str = RANCH_EXIT_MESSAGE) -> StepResult | None:
+    """任何时候认出牧场就点右下「出门」。日常、商店、领奖和以后的周常都走这里。
+
+    点过一次后，若「出门」还在，改为等待它消失，不再按 0.45 秒间隔连点。
+    时限内一直不消失则停止，并说明原因。
+    """
+    _reset_template_cache(task, image)
+    exit_match = find_ranch_exit(task, image)
+    if exit_match is None:
+        task._ranch_exit_pending_since = None
+        return None
+    matches = _with(list(clf.matches), exit_match)
+    started = getattr(task, "_ranch_exit_pending_since", None)
+    if started is not None:
+        if time.monotonic() - started >= config.CONFIRM_TIMEOUT_SEC:
+            return StepResult(
+                scene=clf.scene,
+                reason=clf.reason,
+                matches=matches,
+                action=PlannedAction(
+                    kind="halt",
+                    label="出门未消失",
+                    message=RANCH_EXIT_TIMEOUT_MESSAGE,
+                ),
+                status="halt_missing",
+                message=RANCH_EXIT_TIMEOUT_MESSAGE,
+            )
+        return StepResult(
+            scene=clf.scene,
+            reason=clf.reason,
+            matches=matches,
+            action=PlannedAction(
+                kind="wait",
+                label="等待出门消失",
+                message=RANCH_EXIT_WAIT_MESSAGE,
+                delay_sec=config.CONFIRM_POLL_SEC,
+            ),
+            status="continue",
+            message=RANCH_EXIT_WAIT_MESSAGE,
+        )
+    result = task._click_result(clf.scene, clf, matches, exit_match, message)
+    if result is not None and result.action is not None:
+        result.action.confirm_gone = True
+        result.message = result.action.brief()
+    task._ranch_exit_pending_since = time.monotonic()
+    return result

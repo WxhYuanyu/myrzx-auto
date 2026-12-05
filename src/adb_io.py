@@ -10,6 +10,7 @@ import logging
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
@@ -20,6 +21,11 @@ from src import config
 from src.vision.image import load_bgr
 
 logger = logging.getLogger("myrzx.adb")
+
+# 滑到终点后按住不动的时间（毫秒）：等惯性速度掉下去再抬手，避免松手太快冲过头。
+HOLD_MS = 400
+# 从起点移动到终点分几步发 MOVE，避免一格跳过去。
+SWIPE_MOVE_STEPS = 8
 
 
 class AdbError(RuntimeError):
@@ -214,22 +220,27 @@ class AdbClicker:
         y2: int,
         duration_ms: int = 400,
     ) -> None:
-        self.device.run(
-            [
-                "shell",
-                "input",
-                "swipe",
-                str(int(x)),
-                str(int(y)),
-                str(int(x2)),
-                str(int(y2)),
-                str(int(duration_ms)),
-            ]
-        )
+        """滑动：按下 → 分步 MOVE 到终点（历时 duration_ms）→ 按住 HOLD_MS → 抬手。
+
+        到终点后先按住不动再松手，避免 input swipe 到点即抬手带来的惯性冲过头。
+        用 input motionevent 的 DOWN/MOVE/UP，不是把 input swipe 的 duration 加长。
+        """
+        ix, iy, ix2, iy2 = int(x), int(y), int(x2), int(y2)
+        self.device.run(["shell", "input", "motionevent", "DOWN", str(ix), str(iy)])
+        step_delay = (int(duration_ms) / 1000.0) / max(1, SWIPE_MOVE_STEPS)
+        for step in range(1, SWIPE_MOVE_STEPS + 1):
+            mx = int(round(ix + (ix2 - ix) * step / SWIPE_MOVE_STEPS))
+            my = int(round(iy + (iy2 - iy) * step / SWIPE_MOVE_STEPS))
+            self.device.run(["shell", "input", "motionevent", "MOVE", str(mx), str(my)])
+            time.sleep(step_delay)
+        time.sleep(HOLD_MS / 1000.0)  # 到终点后按住不动，等惯性速度掉下去
+        self.device.run(["shell", "input", "motionevent", "UP", str(ix2), str(iy2)])
         logger.info(
-            "adb 滑动 (%d, %d) → (%d, %d)",
-            int(x),
-            int(y),
-            int(x2),
-            int(y2),
+            "adb 滑动 (%d, %d) → (%d, %d)，移动 %dms，终点按住 %dms 后松手",
+            ix,
+            iy,
+            ix2,
+            iy2,
+            int(duration_ms),
+            HOLD_MS,
         )

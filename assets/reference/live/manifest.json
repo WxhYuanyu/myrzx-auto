@@ -1,0 +1,28 @@
+{
+  "frames": [
+    {
+      "file": "langren_live_5_5_with_bubble.png",
+      "target_stage_id": "5-5",
+      "expect": "click",
+      "reason": "2026-11-28 用户实机：浪人岬 5-5，旁边有三点对话圈"
+    },
+    {
+      "file": "langren_region_5_5_with_prison.png",
+      "target_stage_id": "5-5",
+      "expect": "click",
+      "reason": "同一帧里既有带对话圈的 5-5，也有没有气泡的 5-8；要点 5-5，不要点 5-8"
+    },
+    {
+      "file": "langren_region_5_5_overshoot.png",
+      "target_stage_id": "5-5",
+      "expect": "no_bubble",
+      "reason": "能看见 5-5，但没有对话圈，不应点。不能当成永远不点的整帧对照，因为同一视角接了任务后会出现气泡"
+    },
+    {
+      "file": "langren_live_5_8_no_bubble.png",
+      "target_stage_id": "5-5",
+      "expect": "no_click",
+      "reason": "2026-11-28 实机误点的 5-8，没有换换口味对话圈，不要当成 5-5"
+    }
+  ]
+}

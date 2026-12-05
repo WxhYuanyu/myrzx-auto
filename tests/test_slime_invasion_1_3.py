@@ -43,16 +43,7 @@ def _bubble(by_id):
 
 def _region(templates):
     image = cv2.imread(str(_FIXTURE))
-    if image is not None:
-        return image
-    # 大张莉莉托斯地区图不在这次上传里。按实机框把甜蜜幻窟和 1-3 拼上。
-    image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
-    by_id = templates_by_id(templates)
-    # 甜蜜幻窟是旧的小裁切，在 1080 宽的地区图上大约按 2.2 倍出现，框就是 _CAVE_BOX。
-    cave = by_id["stage_map_sweet_cave"].image_bgr
-    cave = cv2.resize(cave, (_CAVE_BOX[2], _CAVE_BOX[3]), interpolation=cv2.INTER_CUBIC)
-    _paste(image, cave, _CAVE_BOX[0], _CAVE_BOX[1])
-    _paste(image, by_id["stage_flag_1_3"].image_bgr, _FLAG_BOX[0], _FLAG_BOX[1])
+    assert image is not None, f"缺少夹具 {_FIXTURE}"
     return image
 
 

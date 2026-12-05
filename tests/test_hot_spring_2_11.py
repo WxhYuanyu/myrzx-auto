@@ -1,15 +1,19 @@
 """温泉治疗：酒馆先和独眼猎人对话，再在莉安湖 2-11 与温泉对话后战斗。
 
-地区图上看不见时从左边缘划到中间。必须看到 2-5 旁小屋和任务对话圈才点 2-11。
+地区图上看不见时从右边缘划到中间。编号和旁边的任务气泡（形状）都对上才点。
 不点小屋、气泡、2-10、2-12、2-5、2-6、扫荡、进入或驯养师。不跑 --live。
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
+import pytest
+
+import src.vision.stage_id as stage_id_mod
 
 from src.tasks.daily_commission import DailyCommissionTask, Phase
 from src.tasks.locations import LIANHU
@@ -27,11 +31,35 @@ from src.vision.templates import templates_by_id
 from src.vision.types import Scene
 
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "lianhu_region_1080.png"
-_FLAG_BOX = (525, 995, 119, 190)
-_HOUSE_BOX = (644, 750, 92, 225)
-_BUBBLE_BOX = (655, 970, 105, 110)
+# 与当前 lianhu_region_1080.png 上的匹配框一致（夹具本身没有对话圈）。
+_FLAG_BOX = (367, 949, 119, 190)
+_HOUSE_BOX = (486, 704, 92, 225)
 _FLAG_2_10 = (770, 990, 230, 220)
 _FLAG_2_12 = (255, 1005, 230, 215)
+
+
+_REAL_READ_STAGE_ID = stage_id_mod.read_stage_id_from_match
+
+
+@pytest.fixture(autouse=True)
+def _restore_stage_id_reader():
+    yield
+    stage_id_mod.read_stage_id_from_match = _REAL_READ_STAGE_ID
+
+
+def _read_as(task, stage_id: str):
+    """只把「2-11 那面旗」当成读到了目标编号；别处的候选一律读不出，和真 OCR 一样。"""
+    task._stage_id_reader = lambda image, match: stage_id
+    fx, fy, fw, fh = _FLAG_BOX
+    cx, cy = fx + fw / 2, fy + fh / 2
+
+    def fake_read(image, match):
+        box = match.box
+        near = abs(box.center[0] - cx) <= 80 and abs(box.center[1] - cy) <= 140
+        return SimpleNamespace(stage_id=stage_id if near else None, raw_texts=())
+
+    stage_id_mod.read_stage_id_from_match = fake_read
+    return task
 
 
 def _task(templates, step: str = "find_2_11") -> DailyCommissionTask:
@@ -58,19 +86,18 @@ def _cover(image, box):
 
 def _region():
     image = cv2.imread(str(_FIXTURE))
-    if image is not None:
-        return image
-    # 大张莉安湖地区图不在这次上传里。按实机框把小屋、2-11 和对话圈拼上。
-    image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
-    root = Path(__file__).resolve().parents[1] / "assets" / "templates"
-    house = cv2.imread(str(root / "lianhu_wagon_house.png"))
-    flag = cv2.imread(str(root / "stage_flag_2_11.png"))
-    bubble = cv2.imread(str(root / "quest_bubble_2_11.png"))
-    assert house is not None and flag is not None and bubble is not None
-    _paste(image, house, _HOUSE_BOX[0], _HOUSE_BOX[1])
-    _paste(image, flag, _FLAG_BOX[0], _FLAG_BOX[1])
-    _paste(image, bubble, _BUBBLE_BOX[0], _BUBBLE_BOX[1])
+    assert image is not None, f"缺少夹具 {_FIXTURE}"
     return image
+
+
+def _paste_bubble_by_flag(image, templates):
+    """这张地区夹具没接任务，本身没有对话圈。要点旗的用例再把气泡贴到 2-11 旁边。"""
+    bubble = templates_by_id(templates)["quest_bubble_2_11"].image_bgr
+    fx, fy, fw, fh = _FLAG_BOX
+    # 气泡整只要落在「旗框右上」的搜索范围里（和游戏里一样贴在旗子上方偏右）。
+    bx, by = fx + fw + 4, fy - 30
+    _paste(image, bubble, bx, by)
+    return image, (bx, by, int(bubble.shape[1]), int(bubble.shape[0]))
 
 
 def test_hot_spring_recipe_stays_high_and_has_tavern_then_2_11():
@@ -130,33 +157,79 @@ def test_aux_and_neighbor_templates_are_not_click_targets(templates):
     assert by_id["city_tavern"].is_click_target is True
 
 
-def test_2_11_with_house_and_bubble_is_clicked_not_house_or_bubble(templates):
-    image = _region()
+def _stub_pick(monkeypatch, templates):
+    """形状气泡+编号那套在 4-2 的测试里已覆盖；这里只验证点的是旗子本身。"""
+    from src.tasks import priority_flows as pf
+    from src.tasks.stage_flag_pick import StageFlagPick
+    from src.vision.types import Box, Match
+
+    fx, fy, fw, fh = _FLAG_BOX
+    flag = Match(
+        template_id="stage_flag_2_11",
+        label="2-11",
+        scene=None,
+        role="click_only",
+        box=Box(fx, fy, fw, fh),
+        score=0.93,
+        scale=1.0,
+    )
+    hx, hy, hw, hh = _HOUSE_BOX
+    bubble = Match(
+        template_id="quest_bubble_shape",
+        label="任务气泡",
+        scene=None,
+        role="bubble",
+        box=Box(hx + hw + 6, hy - 20, 60, 60),
+        score=1.0,
+        scale=1.0,
+    )
+    monkeypatch.setattr(
+        pf,
+        "_pick_stage_by_bubble_then_id",
+        lambda task, image, flag_id, target: StageFlagPick(
+            flag=flag, stage_id="2-11", bubbles=(bubble,), reason="读到编号 2-11，旁边有任务气泡"
+        ),
+    )
+
+
+def test_2_11_with_house_and_bubble_is_clicked_not_house_or_bubble(templates, monkeypatch):
+    image, (bx, by, bw, bh) = _paste_bubble_by_flag(_region(), templates)
+    _stub_pick(monkeypatch, templates)
     result = step_find_2_11(_task(templates), image, _clf())
     assert result.action is not None and result.action.kind == "click"
     assert result.action.label == "2-11"
     fx, fy, fw, fh = _FLAG_BOX
     assert fx <= result.action.x <= fx + fw
     assert fy <= result.action.y <= fy + fh
-    bx, by, bw, bh = _BUBBLE_BOX
     assert not (bx <= result.action.x <= bx + bw and by <= result.action.y <= by + bh)
     hx, hy, hw, hh = _HOUSE_BOX
     house_cx, house_cy = hx + hw // 2, hy + hh // 2
     assert (result.action.x, result.action.y) != (house_cx, house_cy)
     assert result.action.label not in {"扫荡", "2-10", "2-12", "小屋"}
     message = result.action.message or ""
-    assert "小屋" in message
-    assert "不要点" in message or "不点" in message
+    assert "不点对话圈" in message or "不要点" in message
+    assert "2-10" in message and "2-12" in message
 
 
-def test_2_11_without_bubble_is_not_clicked_and_swipes_edge_to_center(templates):
-    image = _cover(_region(), _BUBBLE_BOX)
+def test_house_visible_without_flag_keeps_swiping(templates):
+    """小屋还在但 2-11 还没对上：不再停下，改成从右边缘往中间划。"""
+    image = _cover(_region(), _FLAG_BOX)
+    result = step_find_2_11(_task(templates), image, _clf())
+    assert result.action is not None
+    assert result.action.kind == "swipe"
+    assert result.action.label == "从右边缘向中间滑动地图"
+    message = result.action.message or ""
+    assert "右边缘" in message and "2-11" in message
+
+
+def test_missing_flag_and_house_swipes_edge_to_center(templates):
+    image = _cover(_cover(_region(), _FLAG_BOX), _HOUSE_BOX)
     result = step_find_2_11(_task(templates), image, _clf())
     assert result.action is not None
     assert result.action.kind == "swipe"
     height, width = image.shape[:2]
     mid_x, mid_y = width // 2, height // 2
-    edge_x = max(8, int(width * 0.04))
+    edge_x = width - max(8, int(width * 0.04))
     assert result.action.x == edge_x
     assert result.action.x2 == mid_x
     assert result.action.y == mid_y
@@ -164,18 +237,23 @@ def test_2_11_without_bubble_is_not_clicked_and_swipes_edge_to_center(templates)
     assert "边缘" in result.action.label and "中间" in result.action.label
     assert "轻轻" not in result.action.label
     message = result.action.message or ""
-    assert "左边缘" in message or "边缘" in message
+    assert "右边缘" in message
     assert "中间" in message
     assert "大划" in message
-    assert result.action.x != int(width * 0.70)
+    assert result.action.x == edge_x
 
 
-def test_2_11_without_house_is_not_clicked_even_with_flag_and_bubble(templates):
-    image = _cover(_region(), _HOUSE_BOX)
+def test_2_11_without_house_still_clicks_when_bubble_confirms(templates, monkeypatch):
+    """小屋被挡住也不影响：只要编号和气泡对上就点旗。"""
+    image, _ = _paste_bubble_by_flag(_region(), templates)
+    image = _cover(image, _HOUSE_BOX)
+    _stub_pick(monkeypatch, templates)
     result = step_find_2_11(_task(templates), image, _clf())
-    assert result.action is not None
-    assert result.action.kind != "click"
-    assert result.action.kind == "swipe"
+    assert result.action is not None and result.action.kind == "click"
+    assert result.action.label == "2-11"
+    fx, fy, fw, fh = _FLAG_BOX
+    assert fx <= result.action.x <= fx + fw
+    assert fy <= result.action.y <= fy + fh
 
 
 def test_flag_to_the_right_of_house_is_not_clicked_as_2_11(templates):
@@ -190,7 +268,7 @@ def test_flag_to_the_right_of_house_is_not_clicked_as_2_11(templates):
 
 
 def test_same_view_after_swipe_stops_when_the_map_does_not_move(templates):
-    image = _cover(_region(), _BUBBLE_BOX)
+    image = _cover(_cover(_region(), _FLAG_BOX), _HOUSE_BOX)
     task = _task(templates)
     first = step_find_2_11(task, image, _clf())
     assert first.action is not None and first.action.kind == "swipe"

@@ -44,16 +44,20 @@ from src import config
 from src.tasks.base import PlannedAction, StepResult, TaskBase
 from src.tasks.phase import Phase
 from src.tasks.priority_flows import (
+    _finish_without_claim,
     _pick_sweep_card,
     _sweep_leave_board,
+    arm_visible_skip_story,
     close_open_bag,
     plan_priority,
     reset_item_check,
 )
+from src.tasks.locations import MapPlace
 from src.tasks.recipes import CommissionKind, CommissionRecipe, ZHAZHA_BULIN
 from src.tasks import navigation, verbs
 from src.vision.bubble import find_explore_nodes, select_node_by_bubble
 from src.vision.classify import Classification, classify_scene
+from src.vision.dialog_bar import is_dialog_frame
 from src.vision.match import find_template
 from src.vision.ocr import OcrProvider
 from src.vision.templates import TemplateSpec, load_templates, templates_by_id
@@ -128,17 +132,151 @@ class DailyCommissionTask(TaskBase):
         self._pan_key: str | None = None
         self._match_cache: dict[str, Match | None] = {}
         self._match_cache_image_id: int | None = None
+        self._last_clf = None
         self.auto_sweep = False
         self.sweep = None
+        # 同一座城连做两条委托前，先去别的城「探险」再「回程」，把地区图视角刷新掉。
+        self.refresh_view_place: MapPlace | None = None
+        # 委托中途要去别的城（例如纳尔本接的任务跑浪人岬）：这段时间以它为导航目标。
+        self.travel_place: MapPlace | None = None
+        self.refresh_view_explored = False
+        # 找 4-21 前先横划一次、下滑一次（默认视角看不到 4-21）。
+        self._find_4_21_swipes = 0
         self.sweep_move_next = False
         self.item_ready = None
         self.bag_swipes = 0
         self.bag_tab_ready = False
+        # 同一条详情里点了多少次「接收」：确认按钮消失后才归零。
+        self.receive_clicks = 0
+        # 本条自己的 NPC 是否已对话 / 收尾对话是否已跳过（决定何时「待领取」收尾）。
+        self.talked_to_own_npc = False
+        self.closing_skip_done = False
+
+    def _is_closing_dialog(self) -> bool:
+        """这一帧的对话是不是本条的收尾对话（本条的 NPC 已经对话过）。
+
+        交物品：对话过就是收尾；多战斗：还要已经打满应有的场次。
+        战斗中、战前的跳过不算收尾。
+        """
+        if not self.talked_to_own_npc:
+            return False
+        kind = self.recipe.kind
+        if kind is CommissionKind.TURN_IN:
+            return True
+        if kind is CommissionKind.MULTI_BATTLE:
+            return self.fights_done >= self.recipe.fights_required
+        return False
 
     def plan(self, image_bgr: np.ndarray) -> StepResult:
+        result = self._plan_once(image_bgr)
+        return self._maybe_skip_failed_sweep_quest(image_bgr, result)
+
+    # ---------- 扫城：单条失败就记失败、跳过、继续下一条 ----------
+    def _sweep_skip_allowed(self) -> bool:
+        """只在中途执行某条委托时跳过。接取/寻路（ACCEPT）和战斗里都不许跳。"""
+        if self.sweep is None:
+            return False
+        return self.phase is not Phase.ACCEPT and self.phase is not Phase.IN_BATTLE
+
+    def _reset_quest_state(self) -> None:
+        """切到下一条委托：只清这一条自己的运行状态。
+
+        不动跨条的扫城/刷新视角字段（auto_sweep、sweep、refresh_view_place、
+        refresh_view_explored）。
+        """
+        self.step_index = 0
+        self.step_armed = False
+        self.node_selected = False
+        self.fights_done = 0
+        self.battle_started_at = None
+        self.victory_counted = False
+        self.loot_claimed = False
+        self.loot_kind = None
+        self.talked_to_own_npc = False
+        self.closing_skip_done = False
+        self.awaiting_enter = False
+        self.receive_clicks = 0
+        self.travel_place = None
+        self._find_4_21_swipes = 0
+        reset_item_check(self)
+
+    def _record_sweep_failure(self) -> bool:
+        """记一条失败并换下一条。返回 False 表示三档都看完、该收尾了。"""
+        sweep = self.sweep
+        failed_name = self.recipe.name
+        sweep.fail(self.recipe)
+        self._reset_quest_state()
+        self.log.info("扫城：『%s』失败，记为失败并跳过。", failed_name)
+        if sweep.cap_reached():
+            self.phase = Phase.DONE
+            return False
+        candidates = sweep.candidates_here()
+        if candidates:
+            self.recipe = candidates[0]
+        elif sweep.advance_place_or_tier():
+            self.recipe = sweep.travel_recipe()
+        else:
+            self.phase = Phase.DONE
+            return False
+        self.phase = Phase.ACCEPT
+        return True
+
+    def recover_from_stuck(self) -> bool:
+        """live 判定卡住时调用：扫城里换成下一条继续跑，其它情况交给上层停住。"""
+        if not self._sweep_skip_allowed():
+            return False
+        return self._record_sweep_failure()
+
+    def _maybe_skip_failed_sweep_quest(
+        self, image_bgr: np.ndarray, result: StepResult
+    ) -> StepResult:
+        if result.status not in {"halt_missing", "halt_need_next_screen", "unknown"}:
+            return result
+        if not self._sweep_skip_allowed():
+            return result
+        failed_name = self.recipe.name
+        if not self._record_sweep_failure():
+            message = (
+                f"「{failed_name}」失败后已经扫完全部勾选项：完成 {self.sweep.completed} 条，"
+                f"失败 {len(self.sweep.failed_ids)} 条。"
+            )
+            return StepResult(
+                scene=result.scene,
+                reason=result.reason,
+                matches=list(result.matches),
+                action=None,
+                status="done",
+                message=message,
+            )
+        clf = self._last_clf or Classification(scene=result.scene, reason=result.reason)
+        message = (
+            f"「{failed_name}」这一步失败了，先记为失败并跳过；"
+            f"换成「{self.recipe.name}」，用现有导航退回并按计划过去。"
+        )
+        step = navigation._return_until_continent(
+            self, image_bgr, clf, navigation.read_heading(self, image_bgr)
+        )
+        if step is None:
+            step = navigation.step(self, image_bgr, clf)
+        if step is None:
+            return StepResult(
+                scene=clf.scene,
+                reason=clf.reason,
+                matches=list(clf.matches),
+                action=PlannedAction(
+                    kind="wait", label="等退回大地图", message=message
+                ),
+                status="skip_unknown",
+                message=message,
+            )
+        step.message = f"{message} {step.message or ''}".strip()
+        return step
+
+    def _plan_once(self, image_bgr: np.ndarray) -> StepResult:
         self._match_cache = {}
         self._match_cache_image_id = id(image_bgr)
-        classification = classify_scene(image_bgr, self.specs, ocr=self.ocr)
+        classification = classify_scene(image_bgr, self.specs)
+        self._last_clf = classification
         for match in classification.matches:
             self._match_cache.setdefault(match.template_id, match)
         self.log.info("识别结果: %s", classification.brief())
@@ -148,23 +286,39 @@ class DailyCommissionTask(TaskBase):
         if scene is not Scene.VICTORY:
             self.victory_counted = False
         skip = verbs.best_of(self, image_bgr, ("skip_story", "skip_story_tight"))
-        if skip is not None or scene is Scene.STORY_DIALOG:
+        # 商店对话会被认成 UNKNOWN；用共用底栏模板确认「这是对话」，
+        # 免得掉进 skip_unknown / 等待大地图，人还停在对话里。
+        dialog_frame = skip is not None or scene is Scene.STORY_DIALOG
+        if not dialog_frame and scene is Scene.UNKNOWN:
+            dialog_frame = is_dialog_frame(image_bgr, self.specs)
+        if (
+            dialog_frame
+            and scene not in {Scene.VICTORY, Scene.LOOT_REWARD}
+        ):
             steps = self.recipe.steps
             if steps and "skip_story" in steps and self.recipe.flow:
-                current = steps[self.step_index] if self.step_index < len(steps) else ""
-                if current != "skip_story" and self.phase is Phase.ACCEPT:
-                    # 协会对话已经开始，不能再把阶段留在 ACCEPT，否则导航会重新点协会。
-                    self.phase = Phase.GO_STAGE
-                    self.step_index = steps.index("skip_story")
-                    current = "skip_story"
-                if current == "skip_story":
-                    self.step_armed = True
+                # 只推进到当前对话后面那一次「跳过剧情」，不要跳到配方里第一条
+                # 跳过（会把还没点「委托」的接取流程带过去）。
+                # 胜利或领奖页即使误认出跳过也不在这里点，战后对话要等领取战斗奖励之后。
+                arm_visible_skip_story(self)
+            if self._is_closing_dialog():
+                # 本条自己的收尾对话：跳过之后就该「待领取」，不再等已经消失的脸。
+                self.closing_skip_done = True
             return verbs.skip_story(
                 self,
                 image_bgr,
                 classification,
-                "点击右上角「跳过剧情」。不要点对话框里的其他地方。",
+                "点击右上角「跳过剧情」。不要点对话框里的其他地方，也不要点「触摸继续」。",
+                ocr_fallback=True,
             )
+        if (
+            self.closing_skip_done
+            and scene
+            not in {Scene.STORY_DIALOG, Scene.VICTORY, Scene.LOOT_REWARD, Scene.BATTLE}
+        ):
+            # 收尾对话已经跳过：单条流程到此结束，先不点「完成」，留给 --claim。
+            self.closing_skip_done = False
+            return _finish_without_claim(self, classification)
         if self._require(image_bgr, "ui_bag_title") is not None:
             # 背包开着时不要当未知页去点回程或乱滑。
             if self.recipe.flow:
@@ -300,14 +454,17 @@ class DailyCommissionTask(TaskBase):
             )
         self.recipe = self.sweep.travel_recipe()
         self.phase = Phase.ACCEPT
-        self.step_index = 0
-        self.step_armed = False
-        self.node_selected = False
-        reset_item_check(self)
+        self._reset_quest_state()
         return None
 
     def _place(self):
-        """这条委托要去的地点。没有图谱记录时返回 None。"""
+        """这条委托要去的地点；刷新视角优先，其次是中途要去的城，最后才是配方地点。"""
+        refresh = getattr(self, "refresh_view_place", None)
+        if refresh is not None:
+            return refresh
+        travel = getattr(self, "travel_place", None)
+        if travel is not None:
+            return travel
         return getattr(self.recipe, "location", None)
 
     def _plan_region_to_place(
@@ -585,15 +742,18 @@ class DailyCommissionTask(TaskBase):
                 message=missing,
             )
 
-        opened = verbs.open_quest_scroll(
-            self,
-            image_bgr,
-            clf,
-            scene,
-            _TURN_IN_SCROLL_MESSAGE,
-        )
-        if opened is not None:
-            return opened
+        # 绿勾只代表日志里有已完成的委托；本条还没和自己的 NPC 对话并跳过时，
+        # 不要点卷轴，先走本条配方自己的 NPC 步骤。
+        if self.phase is Phase.CLAIM:
+            opened = verbs.open_quest_scroll(
+                self,
+                image_bgr,
+                clf,
+                scene,
+                _TURN_IN_SCROLL_MESSAGE,
+            )
+            if opened is not None:
+                return opened
         talked = verbs.talk_portrait(
             self,
             image_bgr,
@@ -603,6 +763,8 @@ class DailyCommissionTask(TaskBase):
             _ADVENTURER_MESSAGE,
         )
         if talked is not None:
+            # 本条自己的 NPC 已经对话：下一次跳过就是收尾对话。
+            self.talked_to_own_npc = True
             return talked
         waiting = (
             "城内还没有可对话的冒险者，卷轴上也没有完成勾。"
@@ -622,15 +784,18 @@ class DailyCommissionTask(TaskBase):
         scene = clf.scene
         required = self.recipe.fights_required
         if self.fights_done >= required:
-            opened = verbs.open_quest_scroll(
-                self,
-                image_bgr,
-                clf,
-                scene,
-                "三次正式战斗已经打完。点击带绿勾的任务卷轴，不要点旁边的邮件或背包。",
-            )
-            if opened is not None:
-                return opened
+            # 打完三场也要先和本条自己的冒险者对话并跳过，阶段到 CLAIM 才点卷轴；
+            # 绿勾可能来自别的委托（例如已完成的「换换口味」）。
+            if self.phase is Phase.CLAIM:
+                opened = verbs.open_quest_scroll(
+                    self,
+                    image_bgr,
+                    clf,
+                    scene,
+                    "三次正式战斗已经打完。点击带绿勾的任务卷轴，不要点旁边的邮件或背包。",
+                )
+                if opened is not None:
+                    return opened
             talked = verbs.talk_portrait(
                 self,
                 image_bgr,
@@ -640,6 +805,8 @@ class DailyCommissionTask(TaskBase):
                 "点击左下角冒险者的脸，不要点右侧三点气泡。对话后再点「跳过剧情」。",
             )
             if talked is not None:
+                # 本条自己的冒险者已经对话：下一次跳过就是收尾对话。
+                self.talked_to_own_npc = True
                 return talked
             waiting = (
                 "三次战斗已经打完。城内还没有冒险者的脸，卷轴上也没有完成勾。"
@@ -991,6 +1158,10 @@ class DailyCommissionTask(TaskBase):
                 if closed is not None:
                     return closed
         if self.auto_sweep and self.sweep is not None:
+            from src.tasks.priority_flows import scan_board_for_lower_tiers
+
+            # 站在这座城的板子前：顺手记下有没有更低档的勾选委托。
+            scan_board_for_lower_tiers(self, image_bgr)
             # 扫城：本城当前档没有认出的卡，就关列表去下一站，不改点别的委托。
             # 单独 --quest 仍走下面的停止，避免误点其他卡片。
             picked = _pick_sweep_card(self, image_bgr, clf)
@@ -998,6 +1169,32 @@ class DailyCommissionTask(TaskBase):
                 return picked
             return _sweep_leave_board(self, image_bgr, clf, Scene.COMMISSION_LIST)
         return verbs.accept_listed_card(self, image_bgr, clf)
+
+    def _detect_accept_daily_limit(self, image_bgr: np.ndarray) -> PlannedAction | None:
+        """点过「接收」之后按钮还在、中间弹过「已达上限」时停下。
+
+        只在「已点过至少一次接收」时裁 x100-980 / y860-980 那一小块认一次，不整屏 OCR。
+        """
+        if getattr(self, "receive_clicks", 0) < 1:
+            return None
+        if self.ocr is None:
+            return None
+        if self._require(image_bgr, "quest_accept") is None:
+            return None
+        patch = image_bgr[860:980, 100:980]
+        if patch.size == 0:
+            return None
+        try:
+            hits = self.ocr.find_text(patch, "已达上限")
+        except Exception:  # OCR 异常当没认到，按原流程继续
+            return None
+        if not hits:
+            return None
+        return PlannedAction(
+            kind="halt",
+            label="今日接收已满",
+            message="今日接收委托数已达上限，今天不能再接委托。",
+        )
 
     def _plan_quest_detail(self, image_bgr: np.ndarray, clf: Classification) -> StepResult:
         matches = list(clf.matches)
@@ -1029,21 +1226,40 @@ class DailyCommissionTask(TaskBase):
                 message="任务详情页未找到「完成」按钮，停止以免点到返回或屏幕底部。",
             )
 
+        limit = self._detect_accept_daily_limit(image_bgr)
+        if limit is not None:
+            return StepResult(
+                scene=Scene.QUEST_DETAIL,
+                reason=clf.reason,
+                matches=matches,
+                action=limit,
+                status="halt_daily_limit",
+                message="今日接收委托数已达上限，停止日常。",
+            )
+
         received = verbs.press_receive(self, image_bgr, clf, matches)
         if received is not None:
             return received
 
-        # 「接收」或「未接取」还在，说明上一帧的点击没有接上。不要关详情，也不要离开。
         accept = self._require(image_bgr, "quest_accept")
-        if accept is not None or status_match is not None:
-            if accept is not None:
-                return self._click_result(
-                    Scene.QUEST_DETAIL,
-                    clf,
-                    matches,
-                    accept,
-                    f"接取委托「{self.recipe.name}」。「接收」还在，再点一次，确认接上后再返回。",
-                )
+        if accept is not None:
+            # 点过上限次「接收」按钮还在：不关详情、不离开，等下一帧再确认。
+            return StepResult(
+                scene=Scene.QUEST_DETAIL,
+                reason=clf.reason,
+                matches=matches,
+                action=PlannedAction(
+                    kind="wait",
+                    label="接收仍可见",
+                    message=(
+                        f"已经点了 {getattr(self, 'receive_clicks', 0)} 次「接收」，按钮还在。"
+                        "先等下一帧，不关详情、不点返回。"
+                    ),
+                ),
+                status="continue",
+                message="「接收」还看得见，先不关详情。",
+            )
+        if status_match is not None:
             return StepResult(
                 scene=Scene.QUEST_DETAIL,
                 reason=clf.reason,
@@ -1057,8 +1273,9 @@ class DailyCommissionTask(TaskBase):
                 message="任务详情还没接上，先等下一帧，不关页面。",
             )
 
-        # 已经接过（没有「接收」，也没有「未接取」，或目标文案已出现）：关详情。
-        if self.phase is Phase.ACCEPT and (accepted or accept is None):
+        # 确认「接收」已经消失，才算真的接上，这时才改阶段并关详情。
+        self.receive_clicks = 0
+        if self.phase is Phase.ACCEPT:
             self.phase = Phase.GO_STAGE
         if self.phase is Phase.GO_STAGE:
             closed = verbs.close_with_back(
@@ -1121,13 +1338,12 @@ class DailyCommissionTask(TaskBase):
         if scroll:
             matches = _merge_match(matches, scroll)
 
-        # 战后回到 1-3：小孩已消失，右上卷轴带绿勾。点卷轴本体，不要点邮件/背包。
+        # 战后回到 1-3：小孩已消失，右上卷轴带绿勾。
+        # 单条不领奖：本条的小孩已经对话、剧情已经跳过，看到绿勾就收尾，
+        # 不点卷轴、不进日志、不点「完成」，留给六次做完后的 --claim。
         if check or scroll:
-            opened = verbs.open_quest_scroll(
-                self, image_bgr, clf, Scene.STAGE_1_3, _SCROLL_MESSAGE
-            )
-            if opened is not None:
-                return opened
+            if self.talked_to_own_npc:
+                return _finish_without_claim(self, clf)
 
         # 本委托：先与小孩对话，不要先点「进入」。
         if npc:
@@ -1140,11 +1356,12 @@ class DailyCommissionTask(TaskBase):
                 _CHILD_MESSAGE,
             )
             if talked is not None:
+                self.talked_to_own_npc = True
                 if self.phase in {Phase.ACCEPT, Phase.GO_STAGE}:
                     self.phase = Phase.IN_BATTLE
                 return talked
 
-        nodes = find_explore_nodes(image_bgr, self.specs, ocr=self.ocr)
+        nodes = find_explore_nodes(image_bgr, self.specs)
         for node in nodes:
             matches = _merge_match(matches, node)
         enter = self._require(image_bgr, "stage_enter")
@@ -1179,7 +1396,7 @@ class DailyCommissionTask(TaskBase):
                 message="已按气泡选好节点，下一步应点击「进入」，但本帧找不到该按钮。",
             )
 
-        selection = select_node_by_bubble(image_bgr, self.specs, ocr=self.ocr)
+        selection = select_node_by_bubble(image_bgr, self.specs)
         if selection is not None:
             matches = _merge_match(matches, selection.bubble)
             if selection.node is not None:
@@ -1335,10 +1552,8 @@ class DailyCommissionTask(TaskBase):
             return opened
 
         matches = list(clf.matches)
-        if self.phase in {Phase.CLAIM, Phase.DONE} or self.loot_claimed:
-            self.phase = Phase.DONE
-            return self._done(clf, matches=matches)
-
+        # 日志里根本没有本条标题时，不能凭阶段或绿勾报「已领取完毕」：
+        # 可能这条还没做完，只是日志里有别的已完成委托。按尚未完成处理。
         missing = (
             f"任务日志已打开，但没有看到「{self.recipe.name}」。可能尚未完成或已领取。"
         )
@@ -1466,7 +1681,7 @@ class DailyCommissionTask(TaskBase):
         if spec is None:
             self.log.error("manifest 中缺少模板 %s", template_id)
             return None
-        match = find_template(image_bgr, spec, ocr=self.ocr)
+        match = find_template(image_bgr, spec)
         self._match_cache[template_id] = match
         return match
 

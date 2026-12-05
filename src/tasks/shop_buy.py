@@ -2,7 +2,7 @@
 
 所有地区都是同一家商店，不必回到指定城市。进店后点右下「金币」，
 在清单里拖动寻找目标，找到后只点同一行右侧的「购买」。
-确认弹窗里的商品名对得上才点「是」，对不上就点「否」。
+刚点过「购买」后，确认弹窗出现并认到「是」就点「是」。
 随后在「获得物品」点触摸继续，直到该行可购数量变为 0
 （0/n，不一定是 0/2；有的商品只有 1 份，买空就是 0/1）
 或「购买」按钮变灰。不要点「购买全部」「兑换」「时装」「氪金」。
@@ -200,20 +200,8 @@ class ShopBuyTask(TaskBase):
         yes = self._require(image, "shop_yes")
         no = self._require(image, "shop_no")
         pending = self.pending_confirm
-        named_ok = False
-        if pending is not None and pending.confirm_id:
-            named_ok = self._require(image, pending.confirm_id) is not None
-        elif pending is not None and not pending.confirm_id:
-            # 还没有这件商品的确认文案模板（例如走查当天没见到魔铁矿）。
-            # 只在刚刚点过该行「购买」时才点「是」；若弹窗里出现别的已知商品名就点「否」。
-            other_named = False
-            for item in SHOP_ITEMS:
-                if item.confirm_id and self._require(image, item.confirm_id) is not None:
-                    other_named = True
-                    break
-            named_ok = not other_named
 
-        if pending is not None and named_ok and yes is not None:
+        if pending is not None and yes is not None:
             return self._click_result(
                 clf.scene,
                 clf,
@@ -498,7 +486,7 @@ class ShopBuyTask(TaskBase):
 
         return self._halt(
             clf,
-            "还认不出当前页面，也不在商店或城里。请先停在任意一座城，能看见「商店」再跑 --live --shop。",
+            "还认不出当前页面，也不在商店、城里或牧场。请先停在任意一座城或牧场，能看见「商店」或牧场「出门」再跑。",
         )
 
     def _find_all(self, image: np.ndarray, template_id: str, max_results: int = 8) -> list[Match]:

@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>牧羊人之心 · 日常助手</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="logo"><img src="logo.png" alt="牧羊人之心"></div>
+        <div class="titles"><strong>牧羊人之心</strong><span>日常助手</span></div>
+      </div>
+      <nav>
+        <button class="nav-item active" data-page="home" type="button">
+          <img class="nav-icon" src="icons/nav-home.png" alt="">首页
+        </button>
+        <button class="nav-item" data-page="daily" type="button">
+          <img class="nav-icon" src="icons/nav-daily.png" alt="">日常任务
+        </button>
+        <button class="nav-item" data-page="weekly" type="button">
+          <img class="nav-icon" src="icons/nav-weekly.png" alt="">周常任务
+        </button>
+        <button class="nav-item" data-page="settings" type="button">
+          <img class="nav-icon" src="icons/nav-settings.png" alt="">设置
+        </button>
+        <button class="nav-item" data-page="logs" type="button">
+          <img class="nav-icon" src="icons/nav-logs.png" alt="">运行日志
+        </button>
+      </nav>
+      <div class="foot">一键开始只执行已勾选的任务</div>
+    </aside>
+
+    <main class="main">
+      <section class="page active" id="page-home">
+        <div class="page-head">
+          <div>
+            <h1>今天</h1>
+            <div class="sub" id="home-date"></div>
+          </div>
+          <div class="pill idle" id="home-pill"><span class="dot"></span><span class="label">待机</span></div>
+        </div>
+        <section class="hero">
+          <div class="ring" id="home-ring"><div class="num"><b id="home-progress">0/6</b><span>每日委托</span></div></div>
+          <div class="hero-copy">
+            <div class="kicker">今日概览</div>
+            <h2 id="home-title">还没开始做日常</h2>
+            <p id="home-desc"></p>
+          </div>
+          <div class="actions">
+            <div class="game-status" id="home-game-status" title="">
+              <span class="game-dot"></span>
+              <span class="game-label">模拟器检查中</span>
+            </div>
+            <button class="btn primary" id="btn-start" type="button">一键开始</button>
+            <button class="btn ghost" id="btn-pause" type="button" disabled>暂停</button>
+            <div class="hint">只执行已勾选的任务</div>
+          </div>
+        </section>
+        <div class="cards">
+          <div class="card card-nav" id="home-card-daily">
+            <div class="label">日常</div>
+            <div class="mini-rows">
+              <div class="mini-row"><span>购买商品</span><span class="st" id="home-shop-status">待执行</span></div>
+              <div class="mini-row"><span>兑换布丁挑战券</span><span class="st" id="home-pudding-status">待执行</span></div>
+              <div class="mini-row"><span>扫荡 2-11-3</span><span class="st" id="home-sweep-status">待执行</span></div>
+              <div class="mini-row"><span>每日委托</span><span class="st" id="home-comm-status">0/6</span></div>
+            </div>
+            <div class="desc">商品和委托都在日常页里勾选。</div>
+          </div>
+          <div class="card card-nav" id="home-card-weekly">
+            <div class="label">周常</div>
+            <div class="mini-rows" id="home-weeklies"></div>
+            <div class="desc">两个副本可分开勾选。流程还没接入，勾选后开始只会提示，不会乱点。</div>
+          </div>
+          <div class="card">
+            <div class="label">运行状态</div>
+            <div class="big" id="home-run-big">待机</div>
+            <div class="desc" id="home-run-desc">尚未开始自动任务。</div>
+            <div class="game-line" id="home-game-detail">正在检查模拟器是否在线…</div>
+          </div>
+        </div>
+      </section>
+
+      <section class="page" id="page-daily">
+        <div class="toolbar">
+          <div>
+            <h1>日常任务</h1>
+            <div class="sub" id="daily-sub">委托进度 0/6 · 绿色已完成表示已经领到奖励</div>
+          </div>
+          <div class="legend">
+            <span class="status todo">待执行</span>
+            <span class="status running">正在执行</span>
+            <span class="status claim">待领取</span>
+            <span class="status done">已完成</span>
+          </div>
+        </div>
+        <div class="note">勾选表示协会板上出现后才接；没勾的即使出现也不接。勾了但今天没刷出来，不算失败，也不占次数。满 6 次后一起领奖。</div>
+        <div class="daily-cards" id="daily-cards">
+          <section class="shop" id="shop-card"></section>
+          <section class="shop" id="pudding-card"></section>
+          <section class="shop" id="sweep-card"></section>
+        </div>
+        <div class="bulk-row">
+          <span class="bulk-title">每日委托</span>
+          <button class="btn ghost" id="btn-commission-toggle" type="button">全选</button>
+        </div>
+        <div class="daily-scroll" id="daily-scroll"></div>
+      </section>
+
+      <section class="page" id="page-weekly">
+        <div class="page-head">
+          <div>
+            <h1>周常任务</h1>
+            <div class="sub">两个副本可独立勾选，成功并领取奖励后显示已完成</div>
+          </div>
+          <div class="pill idle" id="weekly-pill"><span class="dot"></span><span class="label">待机</span></div>
+        </div>
+        <div class="weekly-grid" id="weekly-grid"></div>
+      </section>
+
+      <section class="page" id="page-settings">
+        <div class="page-head">
+          <div>
+            <h1>设置</h1>
+            <div class="sub">先留简单框架，具体选项以后再确认</div>
+          </div>
+        </div>
+        <div class="settings-card">
+          <h2>设置项待确认</h2>
+          <p>这里先不编造配置项。等需要再一起定模拟器、路径和提醒之类的选项。</p>
+        </div>
+      </section>
+
+      <section class="page" id="page-logs">
+        <div class="page-head">
+          <div>
+            <h1>运行日志</h1>
+            <div class="sub">按时间顺序列出任务名、状态和简短结果</div>
+          </div>
+        </div>
+        <div class="logs-card" id="logs-card"></div>
+        <section class="cleanup-card" id="cleanup-card">
+          <div class="cleanup-head">
+            <h2>清理日志</h2>
+            <div class="cleanup-note" id="cleanup-note">勾选要清理的类别，点「删除」后会先确认。</div>
+          </div>
+          <div class="cleanup-rows">
+            <div class="cleanup-row">
+              <label class="cleanup-check"><input type="checkbox" id="clean-replay" data-cat="replay">回放截图</label>
+              <span class="cleanup-desc">每次跑存下的每步截图（data\replay）</span>
+              <span class="cleanup-opts">
+                <select id="clean-replay-mode">
+                  <option value="all">全部删除</option>
+                  <option value="keep">只留最近</option>
+                </select>
+                <input type="number" id="clean-replay-keep" value="3" min="0" step="1" disabled>
+                <span>次</span>
+              </span>
+              <span class="cleanup-size" id="size-replay">—</span>
+            </div>
+            <div class="cleanup-row">
+              <label class="cleanup-check"><input type="checkbox" id="clean-ui_run" data-cat="ui_run">运行文字日志</label>
+              <span class="cleanup-desc">界面运行时写的文字日志（data\ui_run.log）</span>
+              <span class="cleanup-opts"></span>
+              <span class="cleanup-size" id="size-ui_run">—</span>
+            </div>
+            <div class="cleanup-row">
+              <label class="cleanup-check"><input type="checkbox" id="clean-find_live" data-cat="find_live">找点实测截图</label>
+              <span class="cleanup-desc">找点实测存的文件夹（data\find-*-live）</span>
+              <span class="cleanup-opts"></span>
+              <span class="cleanup-size" id="size-find_live">—</span>
+            </div>
+          </div>
+          <div class="cleanup-foot">
+            <button class="btn danger" id="btn-cleanup" type="button" disabled>删除</button>
+          </div>
+        </section>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>

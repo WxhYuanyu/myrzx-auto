@@ -25,6 +25,8 @@ class TemplateSpec:
     threshold: float | None = None
     click_offset: tuple[int, int] = (0, 0)
     scales: tuple[float, ...] | None = None
+    # 只在整图的一块里找（相对比例 x0, y0, x1, y1，0~1）。None 表示全图。
+    roi: tuple[float, float, float, float] | None = None
 
     @property
     def is_click_target(self) -> bool:
@@ -40,6 +42,18 @@ def load_manifest(path: Path | None = None) -> dict:
     manifest_path = path or config.TEMPLATE_MANIFEST
     with manifest_path.open(encoding="utf-8") as fh:
         return json.load(fh)
+
+
+def _roi_from(value) -> tuple[float, float, float, float] | None:
+    """清单里的 roi 写成相对比例 [x0, y0, x1, y1]（0~1），按整图缩放。"""
+    if not value or len(value) != 4:
+        return None
+    x0, y0, x1, y1 = (float(item) for item in value)
+    x0, x1 = max(0.0, min(x0, x1)), min(1.0, max(x0, x1))
+    y0, y1 = max(0.0, min(y0, y1)), min(1.0, max(y0, y1))
+    if x1 - x0 <= 0 or y1 - y0 <= 0:
+        return None
+    return (x0, y0, x1, y1)
 
 
 def _scene_from(value: str | None) -> Scene | None:
@@ -78,6 +92,7 @@ def load_templates(
                 threshold=entry.get("threshold"),
                 click_offset=(int(offset[0]), int(offset[1])),
                 scales=tuple(float(s) for s in scales) if scales else None,
+                roi=_roi_from(entry.get("roi")),
             )
         )
     return specs

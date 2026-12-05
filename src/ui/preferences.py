@@ -1,0 +1,75 @@
+"""勾选状态落在项目可写目录的本地 json，不写进 .venv。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from src.ui.catalog import catalog_by_id, default_checked_ids
+
+DEFAULT_SWEEP_2_11_3_COUNT = 10
+
+ROOT = Path(__file__).resolve().parents[2]
+PREFERENCES_DIR = ROOT / "data"
+PREFERENCES_PATH = PREFERENCES_DIR / "ui_preferences.json"
+
+
+def _clean_count(value) -> int:
+    """扫荡次数必须是 >= 1 的整数，其它一律回退默认 10。"""
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return DEFAULT_SWEEP_2_11_3_COUNT
+    return count if count >= 1 else DEFAULT_SWEEP_2_11_3_COUNT
+
+
+def default_preferences() -> dict:
+    return {
+        "checked": default_checked_ids(),
+        "known_ids": list(catalog_by_id()),
+        "sweep_2_11_3_count": DEFAULT_SWEEP_2_11_3_COUNT,
+    }
+
+
+def load_preferences(path: Path | None = None) -> dict:
+    """读取勾选。以后新加入清单的任务，如果旧文件还没见过，会默认勾上。"""
+    target = path or PREFERENCES_PATH
+    if not target.is_file():
+        return default_preferences()
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default_preferences()
+    known = catalog_by_id()
+    raw_checked = raw.get("checked")
+    if not isinstance(raw_checked, list):
+        return default_preferences()
+    checked = [str(item) for item in raw_checked if str(item) in known]
+    seen_raw = raw.get("known_ids")
+    seen = {str(item) for item in seen_raw} if isinstance(seen_raw, list) else set(checked)
+    for task_id in default_checked_ids():
+        if task_id not in seen and task_id not in checked:
+            checked.append(task_id)
+    return {
+        "checked": checked,
+        "known_ids": list(known),
+        "sweep_2_11_3_count": _clean_count(raw.get("sweep_2_11_3_count")),
+    }
+
+
+def save_preferences(
+    checked: list[str], path: Path | None = None, sweep_2_11_3_count: int | None = None
+) -> Path:
+    target = path or PREFERENCES_PATH
+    target.parent.mkdir(parents=True, exist_ok=True)
+    known = list(catalog_by_id())
+    if sweep_2_11_3_count is None:
+        # 老调用只传 checked：沿用文件里已经存过的次数，别把它冲掉。
+        sweep_2_11_3_count = load_preferences(path)["sweep_2_11_3_count"]
+    payload = {
+        "checked": [task_id for task_id in checked if task_id in catalog_by_id()],
+        "known_ids": known,
+        "sweep_2_11_3_count": _clean_count(sweep_2_11_3_count),
+    }
+    target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return target

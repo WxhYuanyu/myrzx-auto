@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from src import config  # noqa: E402
 from src.vision.image import load_bgr  # noqa: E402
 from src.vision.templates import load_templates  # noqa: E402
 
@@ -112,3 +113,13 @@ def turn_in():
 @pytest.fixture(scope="session")
 def multi_battle():
     return {name: load_bgr(path) for name, path in MULTI_BATTLE_FILES.items()}
+
+
+@pytest.fixture(autouse=True)
+def _replay_samples_to_tmpdir(tmp_path_factory, monkeypatch):
+    """把回放样本写到 pytest 临时目录，避免测试污染项目里的 data/replay/。
+
+    只改 REPLAY_DIR，不动 REPLAY_RECORD_ENABLED：实机默认保存行为不变。
+    用例自身若也 monkeypatch 了 REPLAY_DIR，会在函数体里覆盖这里的设置。
+    """
+    monkeypatch.setattr(config, "REPLAY_DIR", tmp_path_factory.mktemp("replay"))

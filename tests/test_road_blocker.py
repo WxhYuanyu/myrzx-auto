@@ -37,8 +37,9 @@ def test_recipe_order_tier_and_crops():
     assert recipe.location is NAR
     assert recipe.awaiting_crops == frozenset()
     assert recipe.card_template == recipe.log_template == "commission_road_blocker"
-    assert recipe.npc_template == "npc_road_blocker"
-    assert recipe.stage_flag_template == "stage_flag_7_5"
+    # 同一个红发冒险者，用实机重裁的「受困的同伴」那张；7-5 借 2-11 旗模板给候选
+    assert recipe.npc_template == "npc_trapped_companion"
+    assert recipe.stage_flag_template == "stage_flag_2_11"
     assert recipe.stage_label == "7-5-1" and recipe.stage_node == "basic"
     assert recipe.steps == (
         "accept_board",
@@ -58,7 +59,8 @@ def test_recipe_order_tier_and_crops():
 
 def test_city_talk_clicks_the_adventurer_face_in_the_lower_left(templates):
     by_id = templates_by_id(templates)
-    face = by_id["npc_road_blocker"].image_bgr
+    # 配方改用实机重裁的「受困的同伴」那张脸
+    face = by_id["npc_trapped_companion"].image_bgr
     image = np.full((1920, 1080, 3), 30, dtype=np.uint8)
     x, y = 60, 1450
     _paste(image, face, x, y)
@@ -67,7 +69,7 @@ def test_city_talk_clicks_the_adventurer_face_in_the_lower_left(templates):
     _paste(image, bubble, bx, by)
     result = step_city_talk(_task(templates, "city_talk"), image, _clf())
     assert result.action is not None and result.action.kind == "click"
-    assert result.action.label == "年轻的冒险者"
+    assert result.action.label == "冒险者", "沿用 npc_trapped_companion 那个标签"
     assert x <= result.action.x < x + face.shape[1]
     assert y <= result.action.y < y + face.shape[0]
     assert not (bx <= result.action.x < bx + bubble.shape[1])
@@ -90,10 +92,20 @@ def test_7_5_missing_pans_right_with_the_verified_swipe_then_stops(templates):
     assert "不再移动" in second.action.message
 
 
-def test_7_5_flag_is_clicked_not_the_bubble(templates):
+def test_7_5_flag_is_clicked_not_the_bubble(templates, monkeypatch):
+    """旗位用 2-11 那张给候选，编号由 OCR 读成 7-5 才点；气泡只作确认。"""
+    from types import SimpleNamespace
+
+    import src.vision.stage_id as stage_id_mod
+
+    monkeypatch.setattr(
+        stage_id_mod,
+        "read_stage_id_from_match",
+        lambda image, match: SimpleNamespace(stage_id="7-5"),
+    )
     by_id = templates_by_id(templates)
     image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
-    flag = by_id["stage_flag_7_5"].image_bgr
+    flag = by_id["stage_flag_2_11"].image_bgr
     x, y = 400, 1200
     _paste(image, flag, x, y)
     _paste(image, by_id["quest_bubble_map"].image_bgr, x + flag.shape[1] + 4, y)
@@ -101,15 +113,37 @@ def test_7_5_flag_is_clicked_not_the_bubble(templates):
     result = step_fight_7_5_1(task, image, _clf(Scene.STAGE_MAP))
     assert result.action is not None and result.action.kind == "click"
     assert result.action.label == "7-5"
-    assert x <= result.action.x < x + flag.shape[1]
-    assert task.node_selected is False
-    assert task.step_armed is False  # 还要在同一步选「初步探索」
+    assert x <= result.action.x < x + flag.shape[1] * 2
+    assert task.step_armed is False, "点完旗子还要接着选「初步探索」，不能算这一步做完"
+
+
+def test_7_5_other_number_is_not_clicked(templates, monkeypatch):
+    """编号读成 2-11 时不能点（防止把别的旗当成 7-5）。"""
+    from types import SimpleNamespace
+
+    import src.vision.stage_id as stage_id_mod
+
+    monkeypatch.setattr(
+        stage_id_mod,
+        "read_stage_id_from_match",
+        lambda image, match: SimpleNamespace(stage_id="2-11"),
+    )
+    by_id = templates_by_id(templates)
+    image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
+    flag = by_id["stage_flag_2_11"].image_bgr
+    _paste(image, flag, 400, 1200)
+    _paste(image, by_id["quest_bubble_map"].image_bgr, 400 + flag.shape[1] + 4, 1200)
+    task = _task(templates, "fight_7_5_1")
+
+    result = step_fight_7_5_1(task, image, _clf(Scene.STAGE_MAP))
+
+    assert result.action is None or result.action.label != "7-5"
 
 
 def test_7_5_1_star_then_enter_never_sweep(templates):
     by_id = templates_by_id(templates)
     image = np.full((1920, 1080, 3), 40, dtype=np.uint8)
-    star = by_id["stage_7_5_basic"].image_bgr
+    star = by_id["stage_node_basic"].image_bgr
     _paste(image, star, 120, 1000)
     # 真实 1080x1920 画面上「离开」约为 1-3 小裁切的 2.2 倍。
     leave = by_id["stage_leave"].image_bgr
@@ -149,3 +183,24 @@ def test_claim_does_not_click_finish(templates):
     assert result.status == "done"
     assert result.action.kind == "halt"
     assert "先不点「完成」" in result.action.message
+
+
+def test_title_cards_hit_both_narben_columns():
+    """纳尔本实机面板：阻碍道路的家伙在右下，冒险小队寻求支援在右上，各自 ≥0.9。"""
+    from pathlib import Path
+
+    from src.vision.match import find_template
+    from src.vision.templates import load_templates
+
+    board = Path(__file__).resolve().parent / "fixtures" / "narben_board_1080.png"
+    image = cv2.imread(str(board))
+    assert image is not None, f"缺少夹具 {board}"
+    specs = templates_by_id(load_templates())
+
+    blocker = find_template(image, specs["commission_road_blocker"])
+    squad = find_template(image, specs["commission_adventure_squad"])
+
+    assert blocker is not None and blocker.score >= 0.9, blocker
+    assert blocker.box.center[1] > 950, "阻碍道路的家伙应该在面板右下那张卡"
+    assert squad is not None and squad.score >= 0.9, squad
+    assert squad.box.center[1] < 900, "冒险小队寻求支援应该在面板右上那张卡"

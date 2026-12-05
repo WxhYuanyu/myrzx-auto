@@ -8,12 +8,20 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 
 from src.tasks.base import PlannedAction, StepResult
 from src.tasks.phase import Phase
-from src.tasks import navigation, verbs
+from src.tasks import grid, navigation, verbs
+from src.tasks.locations import LANGREN
 from src.tasks.scroll import BAG_ITEM_REGION, ListScroll, cell_signature
 from src import config
+from src.tasks.stage_flag_pick import (
+    collect_flag_candidates,
+    make_stage_id_reader,
+    pick_stage_flag,
+)
+from src.vision.live_references import reference_blocks_click
 from src.vision.match import find_template
 from src.vision.types import Scene
 
@@ -36,6 +44,7 @@ _TALK_STEPS = frozenset(
         "talk_metaya",
         "talk_hunter",
         "talk_mejita",
+        "talk_lilitos_shopkeeper",
     }
 )
 
@@ -83,6 +92,39 @@ def plan_priority(task, image, clf) -> StepResult:
             continue
         return result
     return _halt(task, clf, clf.scene, "步骤空转", f"「{task.recipe.name}」的步骤没有推进，已停止。")
+
+
+def arm_visible_skip_story(task) -> None:
+    """画面上已经有「跳过剧情」时，只推进到当前这次该跳过的步骤。
+
+    不要用 steps.index("skip_story") 跳到配方里第一条跳过：
+    接取阶段如果还没点「委托」，那样会直接开始找后面的具体任务。
+    只有当前是对话步骤、下一步就是跳过时，才把步骤挪过去。
+    """
+    steps = getattr(task.recipe, "steps", None)
+    if not steps or not getattr(task.recipe, "flow", None):
+        return
+    if task.step_index < 0 or task.step_index >= len(steps):
+        return
+    current = steps[task.step_index]
+    if current == "skip_story":
+        task.step_armed = True
+        return
+    nxt = task.step_index + 1
+    if nxt >= len(steps) or steps[nxt] != "skip_story":
+        return
+    if current in _TALK_STEPS:
+        if task.phase is Phase.ACCEPT:
+            # 协会对话已经开始，不能再把阶段留在 ACCEPT，否则导航会重新点协会。
+            task.phase = Phase.GO_STAGE
+        task.step_index = nxt
+        task.step_armed = True
+        return
+    if current == "battle" and getattr(task, "battle_reward_seen", False):
+        # 战后对话在领取战斗奖励之后才出现。若这里不推进，plan() 会先点掉
+        # 「跳过剧情」，步骤还停在战斗，随后就会空等。
+        task.step_index = nxt
+        task.step_armed = True
 
 
 def _on_story(task, image, clf) -> StepResult:
@@ -228,9 +270,69 @@ def _card_ready_for_sweep(task, recipe) -> bool:
     return True
 
 
+# 同城刷新视角优先去的城：同区域的中间城，别跨大陆。
+_REFRESH_VIEW_FIRST = {
+    "aglaen": ("bei_seram", "lianhu"),
+    "crystia": ("litrile", "nar"),
+}
+
+
+def _refresh_view_place_for(current_id: str):
+    """同城刷新视角要去的城：同区域里挑中间的城，不跨区域。"""
+    from src.tasks.daily_sweep import MAP_PLACES, _PLACE_BY_ID
+
+    current = _PLACE_BY_ID.get(current_id)
+    if current is None or current.region is None:
+        return None
+    region_id = current.region.id
+    for candidate_id in _REFRESH_VIEW_FIRST.get(region_id, ()):
+        if candidate_id == current_id:
+            continue
+        candidate = _PLACE_BY_ID.get(candidate_id)
+        if candidate is not None and candidate.region is not None and candidate.region.id == region_id:
+            return candidate
+    for _chapter, place in MAP_PLACES:
+        if (
+            place.id != current_id
+            and place.region is not None
+            and place.region.id == region_id
+        ):
+            return place
+    return None
+
+
+def scan_board_for_lower_tiers(task, image) -> None:
+    """扫城打开委托板时，顺手记下这座城有没有更低档、已勾选的委托。
+
+    只在还没看过这座城时记；没对上目标城的板标题就当不在它的板子上，不记。
+    """
+    sweep = getattr(task, "sweep", None)
+    if sweep is None:
+        return
+    place_id = getattr(sweep, "place_id", None)
+    if not place_id or place_id in sweep.inspected_places:
+        return
+    place = getattr(sweep, "place", None)
+    board_title = getattr(place, "board_title", None)
+    if board_title and board_title in task.by_id:
+        if verbs.best_of(task, image, (board_title,)) is None:
+            return
+    spotted: list[str] = []
+    for recipe in sweep.lower_tier_recipes_here():
+        if not _card_ready_for_sweep(task, recipe):
+            continue
+        if not recipe.card_template:
+            continue
+        if verbs.match_commission_card(task, image, recipe.card_template) is not None:
+            spotted.append(recipe.quest_id)
+    sweep.record_board_scan(place_id, spotted)
+
+
 def _pick_sweep_card(task, image, clf):
     """扫城时只接当前档、当前城里还没做的卡。有更高等级的也不会在中、低档去点。"""
     sweep = task.sweep
+    # 站在这座城的板子前：顺手记下它有没有更低档的勾选委托（每天每城的板是固定的）。
+    scan_board_for_lower_tiers(task, image)
     candidates = sweep.candidates_here()
     if not candidates:
         return None
@@ -246,12 +348,13 @@ def _pick_sweep_card(task, image, clf):
         changed = task.recipe.quest_id != recipe.quest_id
         task.recipe = recipe
         if changed:
-            reset_item_check(task)
+            task._reset_quest_state()
         task.phase = Phase.ACCEPT
-        task.step_index = 0
-        task.step_armed = False
-        task.node_selected = False
-        if recipe.required_item_template and getattr(task, "item_ready", None) is not True:
+        if (
+            recipe.required_item_template
+            and not recipe.skip_pre_accept_item_check
+            and getattr(task, "item_ready", None) is not True
+        ):
             return step_check_item(task, image, clf)
         return verbs.accept_listed_card(task, image, clf)
     return None
@@ -294,6 +397,7 @@ def _finish_sweep_quest(task, clf):
             status="done",
             message=message,
         )
+    same_city = bool(sweep.candidates_here())
     if not sweep.candidates_here():
         if not sweep.advance_place_or_tier():
             task.phase = Phase.DONE
@@ -310,12 +414,15 @@ def _finish_sweep_quest(task, clf):
                 message=message,
             )
         task.sweep_advance = True
+    if same_city:
+        # 同城还有下一条：先去同区域另一座城「探险」再「回程」，把地区图视角刷回默认。
+        refresh_place = _refresh_view_place_for(sweep.place_id)
+        if refresh_place is not None:
+            task.refresh_view_place = refresh_place
+            task.refresh_view_explored = False
     task.recipe = sweep.travel_recipe()
     task.phase = Phase.ACCEPT
-    task.step_index = 0
-    task.step_armed = False
-    task.node_selected = False
-    reset_item_check(task)
+    task._reset_quest_state()
     place = task.recipe.location.name if task.recipe.location is not None else "下一站"
     message = (
         f"「{done_name}」已做完，先不领奖（{sweep.completed}/{cap}）。"
@@ -462,12 +569,9 @@ def _skip_missing_item(task, image, clf) -> StepResult:
         skipped = name
         task.sweep.skip(task.recipe)
         if task.sweep.candidates_here():
-            reset_item_check(task)
             task.recipe = task.sweep.travel_recipe()
             task.phase = Phase.ACCEPT
-            task.step_index = 0
-            task.step_armed = False
-            task.node_selected = False
+            task._reset_quest_state()
             return _wait(
                 task,
                 clf,
@@ -496,12 +600,9 @@ def _skip_missing_item(task, image, clf) -> StepResult:
                 status="done",
                 message=message,
             )
-        reset_item_check(task)
         task.recipe = task.sweep.travel_recipe()
         task.phase = Phase.ACCEPT
-        task.step_index = 0
-        task.step_armed = False
-        task.node_selected = False
+        task._reset_quest_state()
         place = task.recipe.location.name if task.recipe.location is not None else "下一站"
         return _wait(
             task,
@@ -704,10 +805,8 @@ def step_check_item(task, image, clf):
 
 
 def step_accept_board(task, image, clf):
-    # 详情上「接收」还在，说明没接上。即使阶段已经标成 GO_STAGE，也要再点一次，
-    # 不能改去关详情或离开。查背包发生在这一步之前。
-    if clf.scene is Scene.QUEST_DETAIL:
-        return task._plan_quest_detail(image, clf)
+
+
     if task.phase is not Phase.ACCEPT:
         return ADVANCE
     if task.recipe.unmapped_place and clf.scene is Scene.UNKNOWN:
@@ -743,6 +842,8 @@ def step_accept_board(task, image, clf):
         # 列表里没有这张卡，当作已经接过：关列表，再按后续步骤离开、重进、对话。
         task.phase = Phase.GO_STAGE
         return ADVANCE
+    if scene is Scene.QUEST_DETAIL:
+        return task._plan_quest_detail(image, clf)
     foreign = _foreign_association(task, image, clf)
     if foreign is not None:
         return foreign
@@ -848,7 +949,9 @@ def step_leave_association(task, image, clf):
         if closed is not None:
             return closed
         return _wait(task, clf, scene, "等待返回", "这一页还没有返回箭头。先等下一帧，不点别的。")
-    if scene is Scene.ASSOCIATION:
+    if scene is Scene.ASSOCIATION or task._require(image, "association_leave") is not None:
+        # 利特利尔等城的协会大厅没有协会标题，整帧会被判成 UNKNOWN；
+        # 只要「离开」还高于门槛，就照样点，不要空等大地图。
         return verbs.leave_room(
             task,
             image,
@@ -1032,8 +1135,101 @@ def step_talk_task_npc(task, image, clf):
     )
 
 
+_LET_THEM_REST_FACE_ID = "npc_let_them_rest"
+_LET_THEM_REST_BUBBLE_ID = "quest_bubble_let_them_rest"
+_LET_THEM_REST_NAME_ID = "name_let_them_rest"
+
+
+def _is_let_them_rest(task) -> bool:
+    recipe = getattr(task, "recipe", None)
+    if recipe is None:
+        return False
+    return getattr(recipe, "quest_id", None) == "let_them_rest" or recipe.name == "请让他们安息"
+
+
+def _bubble_right_of_face(face, bubble) -> bool:
+    """城里这张三点气泡在头像右侧，和脸大致同一高度。"""
+    if bubble.box.center[0] <= face.box.center[0]:
+        return False
+    if bubble.box.x < face.box.x2 - 40:
+        return False
+    if bubble.box.x - face.box.x2 > 80:
+        return False
+    if bubble.box.y2 < face.box.y or bubble.box.y > face.box.y2:
+        return False
+    return True
+
+
+def _name_below_face(face, name) -> bool:
+    """名字牌「冒险者 / 年轻的冒险者」就在头像正下方。"""
+    if name.box.y < face.box.y2 - 20:
+        return False
+    if name.box.y - face.box.y2 > 40:
+        return False
+    if name.box.x2 < face.box.x + 40:
+        return False
+    if name.box.x > face.box.x2 + 40:
+        return False
+    return True
+
+
+def _step_let_them_rest_city_talk(task, image, clf):
+    """请让他们安息：头像对上就点。对话气泡和名字牌只是辅助，对不上也可以点。不点气泡和名字牌。"""
+    npc = _LET_THEM_REST_FACE_ID
+    if _awaiting(task, npc) or npc not in task.by_id:
+        return _halt(
+            task,
+            clf,
+            clf.scene,
+            "城内头像裁切还没有",
+            "「请让他们安息」的城里头像裁切还没有，不会编造一张脸去点。",
+        )
+    face = task._require(image, npc)
+    if face is None:
+        return _wait(
+            task,
+            clf,
+            clf.scene,
+            "等待城内头像",
+            "这帧没有匹配到「请让他们安息」的城内头像。"
+            "不会改点别人的脸，也不会点气泡或名字牌。",
+        )
+    extras = []
+    seen = []
+    bubble = None
+    name = None
+    if _LET_THEM_REST_BUBBLE_ID in task.by_id:
+        bubble = task._require(image, _LET_THEM_REST_BUBBLE_ID)
+    if _LET_THEM_REST_NAME_ID in task.by_id:
+        name = task._require(image, _LET_THEM_REST_NAME_ID)
+    if bubble is not None and _bubble_right_of_face(face, bubble):
+        extras.append(bubble)
+        seen.append("对话气泡")
+    if name is not None and _name_below_face(face, name):
+        extras.append(name)
+        seen.append("「冒险者 / 年轻的冒险者」名字牌")
+    if seen:
+        message = (
+            "已看到旁边的"
+            + "和".join(seen)
+            + "作为辅助。点击头像，不要点气泡，也不要点名字牌。"
+        )
+    else:
+        message = "点击城里左下角这个人的头像，不要点旁边的气泡，也不要点名字牌。"
+    task.step_armed = True
+    return task._click_result(
+        clf.scene,
+        clf,
+        list(clf.matches) + [face] + extras,
+        face,
+        message,
+    )
+
+
 def step_city_talk(task, image, clf):
-    """请让他们安息：协会门口的城内头像。裁切已经有了；这帧对不上就等，不改点别人。"""
+    """城内对话：头像对上就点。请让他们安息可用气泡和名字牌辅助，对不上也不挡点击。"""
+    if _is_let_them_rest(task):
+        return _step_let_them_rest_city_talk(task, image, clf)
     npc = task.recipe.npc_template or ""
     if _awaiting(task, npc) or npc not in task.by_id:
         return _halt(
@@ -1388,8 +1584,22 @@ def _on_beisa_region_map(task, image, clf) -> bool:
 
 _THREE_20_IDS = ("stage_flag_3_20", "stage_node_3_20")
 _QUEST_BUBBLE_IDS = ("quest_bubble_map", "quest_bubble")
-# 对话圈一般在旗帜右侧。只有靠得够近时，才把稍低的旗帜分当成 3-20。
+_CITY_ONLY_BUBBLE_IDS = frozenset({"quest_bubble_let_them_rest"})
+
+
+def _quest_bubble_template_ids(task) -> tuple[str, ...]:
+    by_id = getattr(task, "by_id", {}) or {}
+    return tuple(
+        template_id
+        for template_id in by_id
+        if str(template_id).startswith("quest_bubble") and template_id not in _CITY_ONLY_BUBBLE_IDS
+    )
+
+
+# 对话圈一般在旗帜右侧，稍靠左或略重叠也算旁边。
+# 只有靠得够近时，才把稍低的旗帜分当成 3-20。
 _BUBBLE_HELP_SCORE = 0.70
+_BUBBLE_MIN_DX = -120
 _BUBBLE_MAX_DX = 280
 _BUBBLE_MAX_DY = 220
 
@@ -1397,7 +1607,8 @@ _BUBBLE_MAX_DY = 220
 def _find_quest_bubbles(task, image) -> list:
     found = []
     seen = set()
-    for template_id in _QUEST_BUBBLE_IDS:
+    # 已有的带气泡模板都继续用；城里专用的 quest_bubble_let_them_rest 不进共用名单。
+    for template_id in _quest_bubble_template_ids(task):
         if template_id not in task.by_id:
             continue
         match = task._require(image, template_id)
@@ -1411,11 +1622,50 @@ def _find_quest_bubbles(task, image) -> list:
     return found
 
 
+
 def _near_quest_bubble(match, bubble) -> bool:
     mx, my = match.box.center
     bx, by = bubble.box.center
-    # 气泡在旗帜右侧或略重叠，纵向大致同一带。
-    return -40 <= (bx - mx) <= _BUBBLE_MAX_DX and abs(by - my) <= _BUBBLE_MAX_DY
+    # 气泡多在旗帜右侧；贴在旗左边一点点时，中心差也会超过 40 像素。
+    return _BUBBLE_MIN_DX <= (bx - mx) <= _BUBBLE_MAX_DX and abs(by - my) <= _BUBBLE_MAX_DY
+
+def _live_stage_id_reader(task):
+    reader = getattr(task, "_stage_id_reader", None)
+    if reader is None:
+        reader = make_stage_id_reader()
+        task._stage_id_reader = reader
+    return reader
+
+
+def _pick_live_stage_flag(
+    task, image, target_stage_id: str, own_template_id: str, *, reader=None
+):
+    """编号和旁边的任务对话圈都要对才点。夹具里没气泡的画面按规则不点，继续找。
+
+    reader 不传时用共用的编号读取；5-A2 这类「编号在旗子正下方」的画面
+    可以传一个把框底放宽的读取器。
+    """
+    bubbles = _find_quest_bubbles(task, image)
+    if not bubbles:
+        return None
+    candidates = collect_flag_candidates(image, task.by_id, own_template_id)
+    picked = pick_stage_flag(
+        image,
+        candidates,
+        bubbles,
+        target_stage_id,
+        reader=reader if reader is not None else _live_stage_id_reader(task),
+        is_near=_near_quest_bubble,
+    )
+    if picked is None:
+        return None
+    flag = replace(picked.flag, label=target_stage_id)
+    blocked, why = reference_blocks_click(image, target_stage_id)
+    if blocked:
+        logger.info("实机对照夹具拦住点击：%s", why)
+        return None
+    return replace(picked, flag=flag)
+
 
 
 def _click_3_20_near_bubble(task, image, clf, message: str):
@@ -1685,10 +1935,13 @@ def step_fight_3_23_2(task, image, clf):
 # 7-5：找旗沿用北赛拉姆 3-20 已实机走通的做法（每帧重新认旗、旗帜分不够时用旁边的
 # 任务对话圈辅助、按画面是否还在移动判断到边、只点旗帜不点气泡）。7-5 在地图中下，
 # 只需要把右边拉进画面（手指左滑），所以只有一段，不先上下滑。
-_SEVEN_5_IDS = ("stage_flag_7_5",)
 # 7-5-1 的星星。stage_2_20_basic 是讨伐食人花已实机用过的「初步探索」星星，作备用。
-_SEVEN_5_BASIC_IDS = ("stage_7_5_basic", "stage_2_20_basic")
+_SEVEN_5_BASIC_IDS = ("stage_node_basic", "stage_2_20_basic")
 _SEVEN_5_SWIPE_CAP = 10
+# 5-A7 只读编号文字：点击点定在编号中心正上方这么多像素（星星底座）。
+_STAGE_ID_STAR_LIFT = 80
+# 编号文字的匹配分散到多低都当有效，太低才是误读。
+_STAGE_ID_TEXT_MIN_SCORE = 0.5
 
 
 def _reset_7_5_search(task) -> None:
@@ -1696,45 +1949,26 @@ def _reset_7_5_search(task) -> None:
     task._nar75_swipes = 0
 
 
-def _click_7_5_near_bubble(task, image, clf, message: str):
-    """同 3-20：旗帜没直接过阈值时，用旁边的任务对话圈辅助确认 7-5。只点旗帜，不点气泡。"""
-    bubbles = _find_quest_bubbles(task, image)
-    if not bubbles:
-        return None
-    best = None
-    for template_id in _SEVEN_5_IDS:
-        spec = task.by_id.get(template_id)
-        if spec is None:
-            continue
-        match = find_template(image, spec, threshold=0.0, ocr=getattr(task, "ocr", None))
-        if match is not None and (best is None or match.score > best.score):
-            best = match
-    if best is None or best.score < _BUBBLE_HELP_SCORE:
-        return None
-    if not any(_near_quest_bubble(best, bubble) for bubble in bubbles):
-        return None
-    return task._click_result(
-        clf.scene,
-        clf,
-        list(clf.matches) + [best] + bubbles,
-        best,
-        f"{message} 旗帜分 {best.score:.3f}，已用旁边的任务对话圈确认是 7-5。只点旗帜，不点对话圈。",
-    )
-
-
 def _search_7_5(task, image, clf) -> StepResult:
     msg = (
         "在纳尔本地区点击 7-5 的旗帜和编号（爪印旗、星星和「7-5」）。"
         "不要点旁边的对话气泡，也不要点「扫荡」。"
     )
-    clicked = _click_first(task, image, clf, _SEVEN_5_IDS, msg, arm=False)
-    if clicked is None:
-        clicked = _click_7_5_near_bubble(task, image, clf, msg)
-    if clicked is not None:
+    flag_id = task.recipe.stage_flag_template or "stage_flag_2_11"
+    picked = _pick_stage_by_bubble_then_id(task, image, flag_id, "7-5")
+    if picked is not None:
         # 和 3-23 一样：点旗帜后进选关页，这一步还要接着选「初步探索」。
+        match = picked.flag
         task.node_selected = False
         _reset_7_5_search(task)
-        return clicked
+        return task._click_result(
+            clf.scene,
+            clf,
+            list(clf.matches) + [match] + list(picked.bubbles),
+            match,
+            f"{msg}{picked.reason}，旗帜分 {match.score:.3f}。"
+            "只点旗帜，不点对话圈，也不要点其他旗子或「扫荡」。",
+        )
     if not _on_beisa_region_map(task, image, clf):
         return _halt(
             task,
@@ -1787,11 +2021,8 @@ def step_fight_7_5_1(task, image, clf):
     scene = clf.scene
     if scene in {Scene.BATTLE, Scene.VICTORY, Scene.LOOT_REWARD, Scene.STORY_DIALOG}:
         return ADVANCE
-    missing = [
-        template_id
-        for template_id in ("stage_flag_7_5", "stage_7_5_basic")
-        if _awaiting(task, template_id) or template_id not in task.by_id
-    ]
+    flag_id = task.recipe.stage_flag_template or "stage_flag_2_11"
+    missing = [flag_id] if (_awaiting(task, flag_id) or flag_id not in task.by_id) else []
     if missing:
         return _halt(
             task,
@@ -1947,7 +2178,11 @@ def step_battle(task, image, clf):
         return task._plan_battle(image, clf)
     if scene is Scene.VICTORY:
         task.battle_reward_seen = True
-        task.step_armed = True
+        # 这里不能置 step_armed：胜利页之后往往还有「获得物品」和战后剧情，
+        # 提前切步会跳到 leave_stage，把「获得物品」晾在那儿。
+        if not task.victory_counted:
+            task.fights_done += 1
+            task.victory_counted = True
         return task._plan_victory(image, clf)
     if scene is Scene.STAGE_EVENT:
         return verbs.confirm_dialog(
@@ -1984,17 +2219,72 @@ def step_battle(task, image, clf):
     required = getattr(task.recipe, "fights_required", 1) or 1
     fights_done = getattr(task, "fights_done", 0)
     back_on_stage = verbs.best_of(task, image, ("stage_enter_gold", "stage_enter", "stage_leave")) is not None
-    if task.phase is Phase.IN_BATTLE and not back_on_stage:
-        # 开场横幅没了之后画面常是 UNKNOWN，继续等「战斗胜利」，不要当未知页或大地图。
-        return task._plan_battle(image, clf)
-    # 回到选关页（还能看到进入/离开）才算这一场打完。单场流程的 fights_done 往往仍是 0，
-    # 不能只看次数，否则「奇怪的魔物」打完不会离开、也不会回 3-20。
-    if (fights_done >= required or task.phase is Phase.IN_BATTLE) and back_on_stage:
+    if required > 1 and fights_done < required and back_on_stage:
+        # 要打多次（例如 5-A7-3 打三次）：每打完一次游戏会把选中重置回「初步探索」，
+        # 所以每次点「进入」前都要先看箭头是不是还在「完全探索」上方。
+        enter = verbs.best_of(task, image, ("stage_enter_gold", "stage_enter"))
+        if enter is not None:
+            if getattr(task.recipe, "stage_node", None) == "full":
+                from src.tasks.sweep_2_11_3 import (
+                    _FULL_NODE_STAR_LIFT,
+                    _arrow_above,
+                    match_full_node,
+                )
+
+                full = match_full_node(task.by_id.get("stage_node_full"), image)
+                arrow = task._require(image, "stage_node_selected_arrow")
+                if full is None:
+                    return _wait(
+                        task,
+                        clf,
+                        scene,
+                        "等确认完全探索",
+                        f"这一条要打 {required} 次，现在 {fights_done}/{required}。"
+                        "这一帧没认出「完全探索」节点，先等一帧再确认选中态，不盲点「进入」。",
+                    )
+                if not _arrow_above(arrow, full):
+                    # 选中被重置回初步探索：先点完全探索的星星，这一帧不点进入。
+                    x, y = full.box.center[0], max(0, full.box.y - _FULL_NODE_STAR_LIFT)
+                    action = PlannedAction(
+                        kind="click",
+                        label=full.label,
+                        x=x,
+                        y=y,
+                        match=full,
+                        message=(
+                            f"这一条要打 {required} 次，现在 {fights_done}/{required}。"
+                            "打完一次后箭头回到了「初步探索」，先点「完全探索」的星星（文字上方）"
+                            "把选中切回去；下一帧箭头到它上方再点「进入」。不要点「扫荡」。"
+                        ),
+                    )
+                    return StepResult(
+                        scene=scene,
+                        reason=clf.reason,
+                        matches=list(clf.matches) + [full],
+                        action=action,
+                        status="continue",
+                        message=action.brief(),
+                    )
+            task.victory_counted = False
+            task.phase = Phase.IN_BATTLE
+            return verbs.press_stage_enter(
+                task,
+                image,
+                clf,
+                scene,
+                enter.template_id,
+                f"这一条要打 {required} 次，现在 {fights_done}/{required}。"
+                "箭头已在「完全探索」上，直接点「进入」。不要点「扫荡」，也不要改点别的探索。",
+            )
+    if fights_done >= required and back_on_stage:
         rest = task.recipe.steps[task.step_index + 1 :]
         if any(step != "claim" for step in rest):
             # 例如「奇怪的魔物」打完还要离开、回 3-20 交任务，不能在这里结束。
             return ADVANCE
         return _finish_without_claim(task, clf)
+    if task.phase is Phase.IN_BATTLE and not back_on_stage:
+        # 开场横幅没了之后画面常是 UNKNOWN，继续等「战斗胜利」，不要当未知页或大地图。
+        return task._plan_battle(image, clf)
     return _wait(
         task,
         clf,
@@ -2026,6 +2316,14 @@ def _finish_without_claim(task, clf):
 
 def step_claim(task, image, clf):
     # 单条委托跑完先不点「完成」。六次都做完后用 --claim 一起领。
+    if clf.scene is Scene.LOOT_REWARD:
+        return verbs.dismiss_loot(
+            task,
+            image,
+            clf,
+            finishes_quest=False,
+            message="领取战斗奖励，在「获得物品」上点击「触摸继续」，然后收工。不点「完成」。",
+        )
     return _finish_without_claim(task, clf)
 
 
@@ -2039,7 +2337,12 @@ _CITY_MARKERS = (
     "city_world_map_text",
     "city_world_map_text_alt",
 )
-_A2_LIGHT_SWIPE_CAP = 8
+# 浪人岬 5-A2：只整行横滑一次；点之前要求「旗号 + 气泡」都对上。
+_A2_BUBBLE = "quest_bubble_5_a2"
+_A2_MAX_SWIPES = 1
+_A2_SWIPE_FROM = (9, 10)   # （行, 列）= y=9 那一行，最右列
+_A2_SWIPE_TO = (9, 1)      # 同一行，第 1 列
+_A2_ID_EXTRA = 20          # 读 5-A2 编号时把候选框底部多留的像素（编号在旗子正下方）
 
 
 def _in_shop(task, image) -> bool:
@@ -2166,28 +2469,176 @@ def step_leave_shop(task, image, clf):
     )
 
 
+def _a2_stage_id_reader(task):
+    """5-A2 的编号印在旗子正下方，候选框常把字切掉一截：读之前把框底多留一点。
+
+    只影响 5-A2 这条；其它关卡仍用共用读取器，读法不变。
+    """
+    from src.vision.stage_id import read_stage_id_from_match
+
+    def _read(image_bgr, match):
+        taller = replace(match, box=replace(match.box, h=match.box.h + _A2_ID_EXTRA))
+        return read_stage_id_from_match(image_bgr, taller).stage_id
+
+    return _read
+
+
+def _a2_neighbours_on_right(task, image) -> tuple[bool, str]:
+    """5-5 / 恶骸之狱 落在画面右半边时，5-A2 才是在左边画面外，值得横滑一次。"""
+    width = image.shape[1]
+    seen: list[str] = []
+    for template_id, label in (("stage_flag_5_5", "5-5"), ("langren_evil_prison", "恶骸之狱")):
+        if template_id not in task.by_id:
+            continue
+        match = task._require(image, template_id)
+        if match is not None and match.box.center[0] >= width / 2:
+            seen.append(label)
+    if seen:
+        return True, "、".join(seen) + "在画面右半边"
+    return False, "5-5 和恶骸之狱都不在画面右半边"
+
+
+_A2_PEAKS = 8              # 旗帜模板不设阈值，取分数最高的几个位置当候选
+_A2_BUBBLE_REACH_X = 200   # 气泡找的范围：旗框右边再多留的像素
+_A2_BUBBLE_REACH_Y = 80    # 气泡找的范围：旗框上边再多留的像素
+
+
+def _a2_flag_peaks(task, image, flag_id):
+    """旗帜模板在整屏上分数最高的几个位置（不设阈值），只用来定位去哪里读编号。"""
+    import cv2
+    from src.vision.types import Box
+
+    best = find_template(image, task.by_id[flag_id], threshold=0.0, ocr=None)
+    if best is None:
+        return []
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    half = cv2.resize(gray, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+    tmpl = cv2.cvtColor(task.by_id[flag_id].image_bgr, cv2.COLOR_BGR2GRAY)
+    tw = max(8, int(round(tmpl.shape[1] * best.scale / 2)))
+    th = max(8, int(round(tmpl.shape[0] * best.scale / 2)))
+    if tw >= half.shape[1] or th >= half.shape[0]:
+        return [best]
+    result = cv2.matchTemplate(
+        half, cv2.resize(tmpl, (tw, th), interpolation=cv2.INTER_AREA), cv2.TM_CCOEFF_NORMED
+    )
+    peaks = []
+    for _ in range(_A2_PEAKS):
+        _lo, score, _lo_loc, loc = cv2.minMaxLoc(result)
+        x, y = loc
+        peaks.append(
+            replace(best, box=Box(x * 2, y * 2, tw * 2, th * 2), score=float(score))
+        )
+        result[max(0, y - th // 2) : y + th // 2 + 1, max(0, x - tw // 2) : x + tw // 2 + 1] = -1.0
+    return peaks
+
+
+def _pick_a2_by_id_and_bubble(task, image, flag_id):
+    """5-A2：读到编号「5-A2」，且旗旁边有任务气泡（按形状找），才算找到。
+
+    旗帜模板只给候选位置，分数不挡任何事；读编号不用等气泡。
+    """
+    from src.tasks.stage_flag_pick import StageFlagPick
+    from src.vision.bubble_shape import find_bubble_shapes
+    from src.vision.types import Box, Match
+
+    reader = _a2_stage_id_reader(task)
+    for peak in _a2_flag_peaks(task, image, flag_id):
+        if reader(image, peak) != "5-A2":
+            continue
+        box = peak.box
+        roi = Box(
+            box.x,
+            max(0, box.y - _A2_BUBBLE_REACH_Y),
+            box.w + _A2_BUBBLE_REACH_X,
+            int(box.h * 0.6) + _A2_BUBBLE_REACH_Y,
+        )
+        bubbles = []
+        for bubble_box in find_bubble_shapes(image, roi):
+            cx, cy = bubble_box.center
+            if cx >= box.x + box.w * 0.3 and cy <= box.y + box.h * 0.6:
+                bubbles.append(
+                    Match(
+                        template_id="quest_bubble_shape",
+                        label="任务气泡",
+                        scene=None,
+                        role="bubble",
+                        box=bubble_box,
+                        score=1.0,
+                        scale=1.0,
+                    )
+                )
+        if not bubbles:
+            continue
+        return StageFlagPick(
+            flag=replace(peak, label="5-A2"),
+            stage_id="5-A2",
+            bubbles=tuple(bubbles),
+            reason="读到编号 5-A2，旁边有任务气泡",
+        )
+    return None
+
+
 def step_fight_5_a2(task, image, clf):
-    """在浪人岬地区图上找 5-A2。看不见时从中间往左边缘轻轻滑，看见就点旗帜。"""
+    """在浪人岬地区图上找 5-A2：共用找点（编号 + 旁边的任务对话圈）。
+
+    找到就点，不划。找不到就直接整行横滑一次，划完再找，还找不到就停。
+    """
     if verbs.best_of(task, image, ("stage_enter_gold", "stage_enter")) is not None:
         return ADVANCE
     flag = task.recipe.stage_flag_template or "stage_flag_5_a2"
     if _awaiting(task, flag) or flag not in task.by_id:
         return _halt(task, clf, clf.scene, "关卡裁切还没有", _pending_stage_message(task))
-    match = task._require(image, flag)
-    if match is not None:
+    if getattr(task, "_a2_search_started", False) is not True:
+        # 进入这一步时清零一次；之后不再清，免得「划完又清」变成连划。
         task.map_swipes = 0
-        task._pan_key = None
-        task._a2_prev = None
+        task._a2_search_started = True
+
+    picked = _pick_a2_by_id_and_bubble(task, image, flag)
+    if picked is not None:
+        match = picked.flag
+        task.map_swipes = 0
         task.step_armed = True
         return task._click_result(
             clf.scene,
             clf,
-            list(clf.matches) + [match],
+            list(clf.matches) + [match] + list(picked.bubbles),
             match,
-            "点击关卡「5-A2」的旗帜和编号，不要点旁边的气泡，也不要点「扫荡」。",
+            "点击关卡「5-A2」的旗帜和编号。"
+            f"{picked.reason}，旗帜分 {match.score:.3f}。"
+            "只点旗帜，不点旁边的对话气泡，不要点 5-A1、5-A3、5-A4、5-A5 或其他旗帜，也不要点「扫荡」。",
         )
+
     if _on_region_map(task, image):
-        return _pan_light_east_for_5_a2(task, image, clf)
+        if getattr(task, "map_swipes", 0) >= _A2_MAX_SWIPES:
+            return _halt(
+                task,
+                clf,
+                clf.scene,
+                "未找到 5-A2",
+                "在浪人岬地区图上已经整行横滑过一次，画面里仍然没有「5-A2 旗帜 + 旁边的任务对话圈」。"
+                "不再继续滑，也不会改点其他旗帜，不会点「扫荡」。",
+            )
+        task.map_swipes = getattr(task, "map_swipes", 0) + 1
+        action = grid.grid_swipe(
+            _A2_SWIPE_FROM,
+            _A2_SWIPE_TO,
+            image=image,
+            label="整行向左滑动地图",
+        )
+        action.message = (
+            "浪人岬地区图上没看到 5-A2，沿同一条横线整行往左滑一次"
+            "（手指从右往左，内容往左移）。"
+            "滑完按编号和旁边的任务对话圈再找一次，找到才点旗帜；"
+            "不要点气泡，也不要点「扫荡」。只滑这一次。"
+        )
+        return StepResult(
+            scene=clf.scene,
+            reason=clf.reason,
+            matches=list(clf.matches),
+            action=action,
+            status="continue",
+            message=action.message,
+        )
     return _halt(
         task,
         clf,
@@ -2198,50 +2649,279 @@ def step_fight_5_a2(task, image, clf):
     )
 
 
-def _pan_light_east_for_5_a2(task, image, clf) -> StepResult:
-    """看不见 5-A2 时轻轻往左滑（内容往右）。到边或达到安全次数就停下说明。"""
-    key = "region-flag:road_safe_langren:5-A2"
-    navigation._arm_pan(task, key)
-    signature = navigation._map_signature(image)
-    previous = getattr(task, "_a2_prev", None)
-    moved = None if previous is None or signature is None else navigation._map_moved(previous, signature)
-    if signature is not None:
-        task._a2_prev = signature
-    swipes = task.map_swipes
-    if previous is not None and moved is False:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "未找到 5-A2",
-            f"在浪人岬地区图上轻轻向左滑了 {swipes} 次，画面已经不再移动，"
-            "还是没有匹配到 5-A2，已安全停下。不会继续滑，也不会改点其他旗帜，不会点「扫荡」。",
-        )
-    if swipes >= _A2_LIGHT_SWIPE_CAP:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "未找到 5-A2",
-            f"在浪人岬地区图上轻轻向左滑了 {swipes} 次，仍没有匹配到 5-A2，已安全停下。"
-            "不会无限滑动，也不会改点其他旗帜，不会点「扫荡」。",
-        )
-    task.map_swipes = swipes + 1
-    action = navigation._light_swipe(image, "east")
-    action.message = (
-        "浪人岬地区图上还看不到 5-A2（在地图中上部）。"
-        "从屏幕中间往左边缘轻轻滑，让屏幕内容往右移；这是手指往左，不是往右。"
-        "滑完先找旗帜，看见就点旗帜和「5-A2」，不要点旁边的对话气泡，也不要点「扫荡」。"
-        f"第 {task.map_swipes} 次轻轻滑"
-        + (f"，已经超过常见的两下，画面还在动就再试。" if task.map_swipes > 2 else "。")
+# 莉安湖 2-9 / 追猎者巢穴 2-20：照 5-A2 的「编号 + 气泡」写法，独立实现，不动 5-A2 那几个函数。
+_STAGE_ID_EXTRA_2X = 20      # 编号印在旗子正下方，候选框底多留一点
+_TWO_9_MAX_SWIPES = 1        # 2-9：横划一次
+_TWO_20_MAX_SWIPES = 2       # 2-20：横划两次，再下滑一次
+_TWO_20_DOWN_FROM = (12, 5)  # 下滑 300：手指从下往上推 3 格，x 不变
+_TWO_20_DOWN_TO = (9, 5)
+
+
+def _pick_stage_by_id_only(task, image, target, *, star_lift: int | None = None):
+    """只读编号文字找关卡（5-A7 用）：不用旗模板、不看气泡。
+
+    读到 target 就把点击点定在编号正上方约 80 像素的星星底座；读不到返回 None。
+    """
+    from src.tasks.stage_flag_pick import StageFlagPick
+    from src.vision.types import Box, Match
+
+    ocr = getattr(task, "ocr", None)
+    if ocr is None:
+        return None
+    lift = _STAGE_ID_STAR_LIFT if star_lift is None else star_lift
+    try:
+        hits = ocr.find_text(image, target)
+    except Exception:  # OCR 异常当没读到，不乱点
+        return None
+    hits = [hit for hit in hits if hit.score >= _STAGE_ID_TEXT_MIN_SCORE]
+    if not hits:
+        return None
+    best = max(hits, key=lambda item: item.score)
+    centre = best.box.center
+    box = Box(
+        x=int(centre[0] - best.box.w * 0.5),
+        y=max(0, int(centre[1] - lift - best.box.h * 0.5)),
+        w=best.box.w,
+        h=best.box.h,
     )
-    return StepResult(
-        scene=clf.scene,
-        reason=clf.reason,
-        matches=list(clf.matches),
-        action=action,
-        status="continue",
-        message=action.message,
+    flag = Match(
+        template_id=str(best.template_id or "ocr:stage_id"),
+        label=target,
+        scene=None,
+        role="click_target",
+        box=box,
+        score=best.score,
+        scale=1.0,
+    )
+    return StageFlagPick(
+        flag=flag,
+        stage_id=target,
+        bubbles=(),
+        reason=f"OCR 读到编号 {target}（不用旗模板、不看气泡），点它正上方 {lift} 像素的星星底座",
+    )
+
+
+def _pick_stage_by_id_and_bubble(task, image, flag_id, target):
+    """读到的编号等于 target，且旗子右上方按形状找得到任务气泡，才算找到。
+
+    旗帜模板不设阈值，只给候选位置和点击坐标。
+    """
+    from src.tasks.stage_flag_pick import StageFlagPick
+    from src.vision.bubble_shape import find_bubble_shapes
+    from src.vision.stage_id import read_stage_id_from_match
+    from src.vision.types import Box, Match
+
+    def _read(image_bgr, match):
+        taller = replace(match, box=replace(match.box, h=match.box.h + _STAGE_ID_EXTRA_2X))
+        return read_stage_id_from_match(image_bgr, taller).stage_id
+
+    for peak in _a2_flag_peaks(task, image, flag_id):
+        if _read(image, peak) != target:
+            continue
+        box = peak.box
+        roi = Box(
+            box.x,
+            max(0, box.y - _A2_BUBBLE_REACH_Y),
+            box.w + _A2_BUBBLE_REACH_X,
+            int(box.h * 0.6) + _A2_BUBBLE_REACH_Y,
+        )
+        bubbles = []
+        for bubble_box in find_bubble_shapes(image, roi):
+            cx, cy = bubble_box.center
+            if cx >= box.x + box.w * 0.3 and cy <= box.y + box.h * 0.6:
+                bubbles.append(
+                    Match(
+                        template_id="quest_bubble_shape",
+                        label="任务气泡",
+                        scene=None,
+                        role="bubble",
+                        box=bubble_box,
+                        score=1.0,
+                        scale=1.0,
+                    )
+                )
+        if not bubbles:
+            continue
+        return StageFlagPick(
+            flag=replace(peak, label=target),
+            stage_id=target,
+            bubbles=tuple(bubbles),
+            reason=f"读到编号 {target}，旁边有任务气泡",
+        )
+    return None
+
+
+def _pick_stage_by_bubble_then_id(task, image, flag_id, target):
+    """先按形状找气泡，有气泡才读编号；编号等于 target 才算找到（4-2 用这个顺序）。
+
+    旗帜模板不设阈值，只给候选位置和点击坐标。
+    """
+    from src.tasks.stage_flag_pick import StageFlagPick
+    from src.vision.bubble_shape import find_bubble_shapes
+    from src.vision.stage_id import read_stage_id_from_match
+    from src.vision.types import Box, Match
+
+    def _read(image_bgr, match):
+        taller = replace(match, box=replace(match.box, h=match.box.h + _STAGE_ID_EXTRA_2X))
+        return read_stage_id_from_match(image_bgr, taller).stage_id
+
+    for peak in _a2_flag_peaks(task, image, flag_id):
+        box = peak.box
+        roi = Box(
+            box.x,
+            max(0, box.y - _A2_BUBBLE_REACH_Y),
+            box.w + _A2_BUBBLE_REACH_X,
+            int(box.h * 0.6) + _A2_BUBBLE_REACH_Y,
+        )
+        bubbles = []
+        for bubble_box in find_bubble_shapes(image, roi):
+            cx, cy = bubble_box.center
+            if cx >= box.x + box.w * 0.3 and cy <= box.y + box.h * 0.6:
+                bubbles.append(
+                    Match(
+                        template_id="quest_bubble_shape",
+                        label="任务气泡",
+                        scene=None,
+                        role="bubble",
+                        box=bubble_box,
+                        score=1.0,
+                        scale=1.0,
+                    )
+                )
+        if not bubbles:
+            continue
+        if _read(image, peak) != target:
+            continue
+        return StageFlagPick(
+            flag=replace(peak, label=target),
+            stage_id=target,
+            bubbles=tuple(bubbles),
+            reason=f"读到编号 {target}，旁边有任务气泡",
+        )
+    return None
+
+
+def _step_find_stage(
+    task,
+    image,
+    clf,
+    target,
+    flag_id,
+    max_swipes,
+    down_swipe=None,
+    label=None,
+    read_after_all_swipes=False,
+):
+    """找 target（2-9 / 2-20）：编号 + 气泡都对上才点；没找到按既定次数划屏，划完再找。
+
+    read_after_all_swipes=True 时（2-20）先把该划的划完，中间不读编号、不找气泡，全部划完才读一次。
+    """
+    label = label or target
+    if verbs.best_of(task, image, ("stage_enter_gold", "stage_enter")) is not None:
+        return ADVANCE
+    flag = task.recipe.stage_flag_template or flag_id
+    if _awaiting(task, flag) or flag not in task.by_id:
+        return _halt(task, clf, clf.scene, "关卡裁切还没有", _pending_stage_message(task))
+
+    key = f"_find2_started_{target}"
+    if getattr(task, key, False) is not True:
+        task.map_swipes = 0
+        setattr(task, key, True)
+
+    down_done_key = f"_find2_down_{target}"
+    swipes_left = getattr(task, "map_swipes", 0) < max_swipes
+    down_pending = down_swipe is not None and getattr(task, down_done_key, False) is not True
+    if read_after_all_swipes and (swipes_left or down_pending):
+        picked = None          # 还没划完：先划，划完再读
+    else:
+        picked = _pick_stage_by_id_and_bubble(task, image, flag, target)
+    if picked is not None:
+        match = picked.flag
+        task.map_swipes = 0
+        task.step_armed = True
+        return task._click_result(
+            clf.scene,
+            clf,
+            list(clf.matches) + [match] + list(picked.bubbles),
+            match,
+            f"点击关卡「{label}」的旗帜和编号。{picked.reason}，旗帜分 {match.score:.3f}。"
+            f"只点旗帜，不点旁边的对话气泡，不点其他编号的旗帜，也不点「扫荡」。",
+        )
+
+    if not _on_region_map(task, image):
+        return _halt(
+            task,
+            clf,
+            clf.scene,
+            f"未找到 {label}",
+            f"没有匹配到 {label}，而且现在也不像在地区图上。不会改点其他旗帜，也不会点「扫荡」。",
+        )
+
+    if getattr(task, "map_swipes", 0) < max_swipes:
+        task.map_swipes = getattr(task, "map_swipes", 0) + 1
+        action = grid.grid_swipe(
+            _A2_SWIPE_FROM,
+            _A2_SWIPE_TO,
+            image=image,
+            label="整行向左滑动地图",
+        )
+        action.message = (
+            f"地区图上没看到 {label}，沿同一条横线整行往左滑一次"
+            f"（第 {task.map_swipes}/{max_swipes} 次），滑完按编号和旁边的任务对话圈再找一次。"
+            "不要点气泡，也不要点「扫荡」。"
+        )
+        return StepResult(
+            scene=clf.scene,
+            reason=clf.reason,
+            matches=list(clf.matches),
+            action=action,
+            status="continue",
+            message=action.message,
+        )
+
+    if down_swipe is not None and getattr(task, down_done_key, False) is not True:
+        setattr(task, down_done_key, True)
+        start, end = down_swipe
+        action = grid.grid_swipe(start, end, image=image, label="向下滑动地图")
+        action.message = (
+            f"横划 {max_swipes} 次仍没看到 {label}，再把地图往下滑 300（手指从下往上推 3 格，x 不变），"
+            "滑完按编号和旁边的任务对话圈再找一次。不要点气泡，也不要点「扫荡」。"
+        )
+        return StepResult(
+            scene=clf.scene,
+            reason=clf.reason,
+            matches=list(clf.matches),
+            action=action,
+            status="continue",
+            message=action.message,
+        )
+
+    return _halt(
+        task,
+        clf,
+        clf.scene,
+        f"未找到 {label}",
+        f"已经找过并滑过屏，画面里仍然没有「{label} 旗帜 + 编号 + 旁边的任务对话圈」。"
+        "不再继续滑，也不会改点其他旗帜，不会点「扫荡」。",
+    )
+
+
+def step_fight_2_9(task, image, clf):
+    """莉安湖地区图找 2-9：编号「2-9」+ 气泡都对上才点；没找到先横划一次，再找不到就停。"""
+    return _step_find_stage(task, image, clf, "2-9", "stage_flag_2_9", _TWO_9_MAX_SWIPES)
+
+
+def step_fight_2_20(task, image, clf):
+    """追猎者巢穴找 2-20：先横划两次、再下滑 300，划完才读一次编号；读到 2-20 且旁边有气泡就点。"""
+    return _step_find_stage(
+        task,
+        image,
+        clf,
+        "2-20",
+        "stage_flag_2_20",
+        _TWO_20_MAX_SWIPES,
+        down_swipe=(_TWO_20_DOWN_FROM, _TWO_20_DOWN_TO),
+        read_after_all_swipes=True,
     )
 
 
@@ -2319,6 +2999,9 @@ _PRISON_ID = "langren_evil_prison"
 # 5-5 紧挨在恶骸之狱右边，不能隔着半个屏幕（否则会把右侧的 5-9 当成 5-5）。
 _PRISON_MAX_GAP = 160
 _PRISON_VERT_TOL = 180
+# 地区图短平移：大约划屏幕的 18%，避免一下把地标划出画面。
+# 不要改成 _swipe / _light_swipe / _edge_to_center_swipe。
+_TASTE_SWIPE_SPAN = 0.18
 
 
 def _reset_5_5_search(task) -> None:
@@ -2327,25 +3010,77 @@ def _reset_5_5_search(task) -> None:
     task._taste_swipes = 0
 
 
+def _short_region_swipe(image, direction: str) -> PlannedAction:
+    """地区图短平移，手指滑动距离大约是屏幕的 18%。换换口味找 5-5、南赛拉姆找 4-2 都用这个，不要改成大划。"""
+    height, width = image.shape[:2]
+    mid_x, mid_y = width // 2, height // 2
+    dx = max(80, int(width * _TASTE_SWIPE_SPAN))
+    dy = max(80, int(height * _TASTE_SWIPE_SPAN))
+    if direction == "east":
+        # 手指左滑，屏幕内容往右。
+        return PlannedAction(
+            kind="swipe",
+            label="向左短滑地图",
+            x=mid_x + dx // 2,
+            y=mid_y,
+            x2=mid_x - dx // 2,
+            y2=mid_y,
+        )
+    if direction == "south":
+        # 手指上滑，屏幕内容往下。
+        return PlannedAction(
+            kind="swipe",
+            label="向上短滑地图",
+            x=mid_x,
+            y=mid_y + dy // 2,
+            x2=mid_x,
+            y2=mid_y - dy // 2,
+        )
+    raise ValueError(direction)
+
+
+# 8-B4 专用：仍从右边缘起手，但只短滑一段，避免一下把已经露出的 8-B4 划出画面。
+# 不要改成 _right_to_left_edge_swipe（划到左边缘）、_light_swipe 或大划。
+_B4_SWIPE_SPAN = 0.4
+
+
+def _b4_short_swipe(image) -> PlannedAction:
+    """手指从屏幕右边缘往左短滑，屏幕内容往右。只给「受困的同伴」找 8-B4 用。"""
+    height, width = image.shape[:2]
+    mid_y = height // 2
+    edge_x = max(8, int(width * 0.04))
+    span = max(80, int(width * _B4_SWIPE_SPAN))
+    x1 = width - edge_x
+    x2 = max(edge_x, x1 - span)
+    return PlannedAction(
+        kind="swipe",
+        label="从右边缘向左短滑地图",
+        x=x1,
+        y=mid_y,
+        x2=x2,
+        y2=mid_y,
+    )
+
+
 def _find_evil_prison(task, image):
-    """地区图上的「恶骸之狱」。只用来确认 5-5 的位置，不要点这个入口。"""
+    """地区图上的「恶骸之狱」。只用来辅助确认 5-5 的位置，不要点这个入口。"""
     if _PRISON_ID not in getattr(task, "by_id", {}):
         return None
     return task._require(image, _PRISON_ID)
 
 
 def _flag_right_of_prison(flag, prison) -> bool:
-    """5-5 必须紧挨在恶骸之狱的右边，并且大致同一高度。"""
-    fx, fy = flag.box.center
-    px, py = prison.box.center
-    if fx <= px:
+    """5-5 在恶骸之狱附近偏右或正下方。地标裁切很宽，不能用中心点或右边缘把紧挨着的旗判掉。"""
+    # 远在地标右侧半个屏幕外的，才当成以前误认的 5-9。
+    if flag.box.x - prison.box.x2 > _PRISON_MAX_GAP:
         return False
-    gap = flag.box.x - prison.box.x2
-    if gap < -30:
+    # 明显在地标左边的是 5-9 / 5-8 / 5-7，不要点。
+    if flag.box.x2 < prison.box.x - 30:
         return False
-    if gap > _PRISON_MAX_GAP:
+    # 允许略低于地标（实机 5-5 就在恶骸之狱右下方），但不能隔得很远。
+    if flag.box.y > prison.box.y2 + 80:
         return False
-    if abs(fy - py) > _PRISON_VERT_TOL:
+    if flag.box.y2 < prison.box.y - 80:
         return False
     return True
 
@@ -2369,72 +3104,59 @@ def _overlapping_other_flag(task, image, match, own_id: str):
     return conflict
 
 
-def _click_5_5(task, image, clf, message: str):
-    """只有同时看到「恶骸之狱」、它右边的 5-5 旗帜、以及旁边的任务对话圈时才点旗帜。
 
-    5-A5 曾被认成 5-A2，又被当成 5-5 点进去；后来 5-9 又以 0.899 的分数
-    被当成 5-5。所以：必须先认出左侧的「恶骸之狱」；不点这个入口，不点气泡；
-    没有对话圈就不点；同一位置若更像 5-A2 或其他旗，也不点。
-    """
+_AUX_CERTAIN_MARGIN = 0.03
+
+
+def _aux_allows_flag_click(
+    flag,
+    threshold: float,
+    *,
+    nearby_bubbles,
+    other_bubbles,
+    landmark_ok,
+) -> tuple[bool, str]:
+    """旁边有任务对话圈才允许点。没气泡就继续找。地标不能否决，也不再靠旗帜分凑合点击。"""
+    if nearby_bubbles:
+        return True, "旁边的任务对话圈已确认"
+    return False, "这面旗旁边没有对应的任务对话圈，不点，继续找"
+
+
+def _click_5_5(task, image, clf, message: str):
+    """编号是 5-5、旁边有任务对话圈才点。地标只是辅助，不能否决。不点入口，不点气泡。"""
+    if "stage_flag_5_5" not in task.by_id:
+        return None
+    picked = _pick_live_stage_flag(task, image, "5-5", "stage_flag_5_5")
+    if picked is None:
+        return None
+    match = picked.flag
     prison = _find_evil_prison(task, image)
-    if prison is None:
-        return None
-    bubbles = _find_quest_bubbles(task, image)
-    if not bubbles:
-        return None
-    match = None
-    if "stage_flag_5_5" in task.by_id:
-        match = task._require(image, "stage_flag_5_5")
-    if match is None and "stage_flag_5_5" in task.by_id:
-        raw = find_template(
-            image,
-            task.by_id["stage_flag_5_5"],
-            threshold=0.0,
-            ocr=getattr(task, "ocr", None),
-        )
-        if raw is not None and raw.score >= _BUBBLE_HELP_SCORE:
-            match = raw
-    if match is None:
-        return None
-    if not _flag_right_of_prison(match, prison):
-        logger.info(
-            "看到「恶骸之狱」@%s，但 5-5 候选@%s 分 %.3f 不在它紧挨着的右边，不点，避免把 5-9 当成 5-5。",
-            prison.box.center,
-            match.box.center,
-            match.score,
-        )
-        return None
-    if not any(_near_quest_bubble(match, bubble) for bubble in bubbles):
-        return None
-    conflict = _overlapping_other_flag(task, image, match, "stage_flag_5_5")
-    if conflict is not None:
-        logger.info(
-            "5-5 候选和「%s」重叠（5-5=%.3f，冲突=%.3f），不点，避免把 5-A5/5-A2 当成 5-5。",
-            conflict.template_id,
-            match.score,
-            conflict.score,
-        )
-        return None
-    task.step_armed = True
+    landmark_ok = None if prison is None else _flag_right_of_prison(match, prison)
+    extras, seen = list(picked.bubbles), ["任务对话圈"]
+    if prison is not None and landmark_ok:
+        extras.append(prison)
+        seen.append("「恶骸之狱」")
     helped = (
-        f"{message} 已看到左侧「恶骸之狱」（分 {prison.score:.3f}），"
-        f"旗帜在它右边，分 {match.score:.3f}，并用旁边的任务对话圈确认是 5-5。"
-        "只点旗帜，不点「恶骸之狱」，不点对话圈，也不点 5-A2、5-A5、5-9 或其他旗帜。"
+        f"{message} {picked.reason}，已看到旁边的"
+        + "和".join(seen)
+        + f"作为辅助，旗帜分 {match.score:.3f}。"
+        "只点旗帜，不点「恶骸之狱」，不点对话圈，也不点 5-8、5-A2、5-A5、5-9 或其他旗帜。"
     )
+    task.step_armed = True
     return task._click_result(
         clf.scene,
         clf,
-        list(clf.matches) + [prison, match] + bubbles,
+        list(clf.matches) + [match] + extras,
         match,
         helped,
     )
 
 
 def _search_5_5_corner(task, image, clf) -> StepResult:
-    """浪人岬地区找 5-5：在右下角偏左。先把南边拉到下沿，再把东边拉到右沿。"""
+    """浪人岬地区找 5-5：在右下角偏左。先把南边拉到下沿，再把东边拉到右沿，每次只短滑。"""
     message = (
         "点击关卡 5-5 的旗帜和编号（爪印旗、三星和「5-5」）。"
-        "必须先看到「恶骸之狱」，再点它右边带任务对话圈的 5-5 旗帜。不要点「恶骸之狱」，不要点气泡，不要点 5-A2、5-A5 或 5-9，也不要点「扫荡」。"
+        "编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。不要点「恶骸之狱」，不要点气泡，不要点 5-8、5-A2、5-A5 或 5-9，也不要点「扫荡」。"
     )
     clicked = _click_5_5(task, image, clf, message)
     if clicked is not None:
@@ -2453,7 +3175,7 @@ def _search_5_5_corner(task, image, clf) -> StepResult:
             clf,
             clf.scene,
             "未找到 5-5",
-            "要去浪人岬 5-5 交「换换口味」，但现在不像在地区图上，也没有同时看到「恶骸之狱」和它右边带对话圈的 5-5。"
+            "要去浪人岬 5-5 交「换换口味」，但现在不像在地区图上，也没有看到 5-5 旗帜。"
             "不会把 5-A2、5-A5 或其他旗帜当成 5-5，也不会编造坐标，不会点「扫荡」。",
         )
 
@@ -2464,7 +3186,7 @@ def _search_5_5_corner(task, image, clf) -> StepResult:
             clf,
             clf.scene,
             "未找到 5-5",
-            "已到达浪人岬地区右下角，仍然没有同时看到「恶骸之狱」和它右边带任务对话圈的 5-5，已停止。"
+            "已到达浪人岬地区右下角，仍然没有看到 5-5 旗帜，已停止。"
             "不会把 5-A2、5-A5 或其他旗帜当成 5-5，也不会编造坐标，不会点气泡或「扫荡」。",
         )
 
@@ -2478,12 +3200,12 @@ def _search_5_5_corner(task, image, clf) -> StepResult:
                 clf,
                 clf.scene,
                 "未找到 5-5",
-                "没法判断地区图有没有移动，滑动已到安全次数，仍然没有同时看到「恶骸之狱」和它右边带对话圈的 5-5，已停止。"
+                "没法判断地区图有没有移动，滑动已到安全次数，仍然没有看到 5-5 旗帜，已停止。"
                 "不会继续无限滑动，也不会把 5-A2 或 5-A5 当成 5-5。",
             )
         task._taste_swipes = swipes + 1
         direction = "south" if phase == "down" else "east"
-        action = navigation._swipe(image, direction)
+        action = _short_region_swipe(image, direction)
         action.message = (
             "这一帧没法判断浪人岬地区图有没有移动，不把它当成边界。"
             + _five_5_swipe_message(phase, task._taste_swipes)
@@ -2496,11 +3218,11 @@ def _search_5_5_corner(task, image, clf) -> StepResult:
         if phase == "down":
             task._taste_phase = "right"
             task._taste_swipes = 1
-            action = navigation._swipe(image, "east")
+            action = _short_region_swipe(image, "east")
             action.message = (
                 "地图已经到下边界（画面不再移动）。5-5 在右下角偏左，"
-                "接下来只把右边拉进画面（手指左滑，屏幕内容往右），直到右边界。不再上下滑动。"
-                "滑完先找「恶骸之狱」，再点它右边带对话圈的 5-5 旗帜。不要点这个入口，不要点 5-A2、5-A5 或 5-9，也不要点气泡或「扫荡」。"
+                "接下来只把右边短距离拉进画面（手指左滑，屏幕内容往右），直到右边界。不再上下滑动。"
+                "滑完编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。不要点这个入口，不要点 5-8、5-A2、5-A5 或 5-9，也不要点气泡或「扫荡」。"
             )
             return _swipe_step(clf, action)
         task._taste_phase = "look"
@@ -2509,7 +3231,7 @@ def _search_5_5_corner(task, image, clf) -> StepResult:
             clf,
             clf.scene,
             "未找到 5-5",
-            "已到达浪人岬地区右下角，画面不再移动，仍然没有同时看到「恶骸之狱」和它右边带任务对话圈的 5-5，已停止。"
+            "已到达浪人岬地区右下角，画面不再移动，仍然没有看到 5-5 旗帜，已停止。"
             "不会把 5-A2、5-A5 或其他旗帜当成 5-5，也不会编造坐标，不会点气泡或「扫荡」。",
         )
 
@@ -2520,12 +3242,12 @@ def _search_5_5_corner(task, image, clf) -> StepResult:
             clf,
             clf.scene,
             "未找到 5-5",
-            f"向{side}滑动已经达到安全次数，仍不能确认地图的{side}边界，也还没看到带对话圈的 5-5，已停止。"
+            f"向{side}滑动已经达到安全次数，仍不能确认地图的{side}边界，也还没看到 5-5 旗帜，已停止。"
             "不会继续无限滑动，也不会把 5-A2 或 5-A5 当成 5-5。",
         )
     task._taste_swipes = swipes + 1
     direction = "south" if phase == "down" else "east"
-    action = navigation._swipe(image, direction)
+    action = _short_region_swipe(image, direction)
     action.message = _five_5_swipe_message(phase, task._taste_swipes)
     return _swipe_step(clf, action)
 
@@ -2533,22 +3255,23 @@ def _search_5_5_corner(task, image, clf) -> StepResult:
 def _five_5_swipe_message(phase: str, index: int) -> str:
     if phase == "right":
         return (
-            "已经到了地图下沿。5-5 在右下角偏左，接下来只把右边拉进画面（手指左滑，屏幕内容往右），"
-            f"直到右边界。第 {index} 次。滑完先找「恶骸之狱」，再点它右边带对话圈的 5-5。"
+            "已经到了地图下沿。5-5 在右下角偏左，接下来只把右边短距离拉进画面（手指左滑，屏幕内容往右），"
+            f"直到右边界。第 {index} 次。滑完编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。"
             "不要点这个入口，不要点 5-A2、5-A5 或 5-9，也不要点气泡或「扫荡」。"
         )
     return (
-        "5-5 在浪人岬地区右下角偏左，还看不到带对话圈的旗帜。"
-        "先把南边拉进画面（手指上滑，屏幕内容往下），"
-        f"第 {index} 次。滑完先找「恶骸之狱」，再点它右边的 5-5，不要点 5-A2、5-A5、5-9、气泡或「扫荡」。"
+        "5-5 在浪人岬地区右下角偏左，还看不到 5-5 旗帜。"
+        "先把南边短距离拉进画面（手指上滑，屏幕内容往下），"
+        f"第 {index} 次。滑完编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。"
+        "不要点 5-A2、5-A5、5-9、气泡或「扫荡」。"
     )
 
 
 def step_fight_5_5(task, image, clf):
     """换换口味：在浪人岬地区点 5-5 旗帜，再去选关页点奇怪的蝙蝠。
 
-    5-A5 曾被认成 5-A2 并被当成 5-5 点进去。这里只点带任务对话圈的 5-5，
-    找旗方式照已走通的 3-20 / 浪人岬：看画面还动不动判断到边。
+    5-A5 曾被认成 5-A2 并被当成 5-5 点进去。编号和旁边的任务对话圈都要对才点。
+    找旗时先往南再往东短滑，看画面还动不动判断到边。
     """
     if verbs.best_of(task, image, ("stage_enter_gold", "stage_enter", "npc_strange_bat")) is not None:
         return ADVANCE
@@ -2720,6 +3443,9 @@ _RUINS_HORIZ_MAX = 175
 _RUINS_VERT_MIN = -50
 _RUINS_VERT_MAX = 120
 _FOUR_2_SWIPE_CAP = 20
+_FOUR_2_PRE_SWIPES = 3                      # 先划三次（两次横划，第 3 次手指从下往上推 900）
+_FOUR_2_DOWN_FROM = (14, 5)                 # 第三次：手指从下往上推 900，(550,1450)
+_FOUR_2_DOWN_TO = (5, 5)                    #           → (550,550)
 
 
 def _reset_4_2_search(task) -> None:
@@ -2736,81 +3462,46 @@ def _find_underground_ruins(task, image):
 
 
 def _flag_left_of_ruins(flag, ruins) -> bool:
-    """4-2 必须在地下遗迹的左边，并且就在它左下方附近。"""
-    fx, fy = flag.box.center
-    if fx >= ruins.box.x:
+    """4-2 在地下遗迹附近偏左或左下。地标裁切很宽，不能用左边缘把紧挨着的旗判掉。"""
+    # 明显在遗迹右边的，不要当成 4-2。
+    if flag.box.x >= ruins.box.x2 - 10:
         return False
-    gap_h = ruins.box.x - flag.box.x2
-    if gap_h < _RUINS_HORIZ_MIN or gap_h > _RUINS_HORIZ_MAX:
+    # 明显在遗迹更左边远处的是 4-3。
+    if flag.box.x2 < ruins.box.x - _RUINS_HORIZ_MAX:
         return False
-    gap_v = flag.box.y - ruins.box.y2
-    if gap_v < _RUINS_VERT_MIN or gap_v > _RUINS_VERT_MAX:
+    # 明显在遗迹更下方的是 4-1。
+    if flag.box.y >= ruins.box.y2 + 80:
+        return False
+    if flag.box.y2 < ruins.box.y - 80:
         return False
     return True
 
 
 def _click_4_2(task, image, clf, message: str):
-    """只有同时看到「地下遗迹」、它左边的 4-2 旗帜、以及旁边的任务对话圈时才点旗帜。
-
-    不要点遗迹本身，不要点下方的 4-1、左边的 4-3 或中间的 4-Z，不要点气泡，也不要点「扫荡」。
-    看不见地下遗迹时，即使旗帜分很高也不点。
-    """
-    ruins = _find_underground_ruins(task, image)
-    if ruins is None:
+    """编号是 4-2、旁边有任务对话圈才点。不点遗迹，不点气泡。"""
+    if "stage_flag_4_2" not in task.by_id:
         return None
-    bubbles = _find_quest_bubbles(task, image)
-    if not bubbles:
+    picked = _pick_stage_by_bubble_then_id(task, image, "stage_flag_4_2", "4-2")
+    if picked is None:
         return None
-    match = None
-    if "stage_flag_4_2" in task.by_id:
-        match = task._require(image, "stage_flag_4_2")
-    if match is None and "stage_flag_4_2" in task.by_id:
-        raw = find_template(
-            image,
-            task.by_id["stage_flag_4_2"],
-            threshold=0.0,
-            ocr=getattr(task, "ocr", None),
-        )
-        if raw is not None and raw.score >= _BUBBLE_HELP_SCORE:
-            match = raw
-    if match is None:
-        return None
-    if not _flag_left_of_ruins(match, ruins):
-        logger.info(
-            "看到「地下遗迹」@%s，但 4-2 候选@%s 分 %.3f 不在它左边附近，不点，避免把 4-1、4-3 或 4-Z 当成 4-2。",
-            ruins.box.center,
-            match.box.center,
-            match.score,
-        )
-        return None
-    if not any(_near_quest_bubble(match, bubble) for bubble in bubbles):
-        return None
-    conflict = _overlapping_other_flag(task, image, match, "stage_flag_4_2")
-    if conflict is not None:
-        logger.info(
-            "4-2 候选和「%s」重叠（4-2=%.3f，冲突=%.3f），不点，避免把 4-1、4-3 或其他旗当成 4-2。",
-            conflict.template_id,
-            match.score,
-            conflict.score,
-        )
-        return None
-    task.step_armed = True
+    match = picked.flag
+    extras = list(picked.bubbles)
     helped = (
-        f"{message} 已看到右边「地下遗迹」（分 {ruins.score:.3f}），"
-        f"旗帜在它左边，分 {match.score:.3f}，并用旁边的任务对话圈确认是 4-2。"
-        "只点旗帜，不点「地下遗迹」，不点对话圈，也不点 4-1、4-3、4-Z 或其他旗帜。"
+        f"{message} {picked.reason}，看到旁边的任务对话圈，旗帜分 {match.score:.3f}。"
+        "只点旗帜，不点对话圈，也不点 4-1、4-3、4-Z 或其他旗帜。"
     )
+    task.step_armed = True
     return task._click_result(
         clf.scene,
         clf,
-        list(clf.matches) + [ruins, match] + bubbles,
+        list(clf.matches) + [match] + extras,
         match,
         helped,
     )
 
 
 def _pan_east_for_4_2(task, image, clf) -> StepResult:
-    """4-2 在南赛拉姆最右边。看不见地下遗迹时，往右大划（手指左滑，划到底），靠画面还动不动判断到边。"""
+    """4-2 在南赛拉姆最右边。看不见 4-2 时，往右短滑（手指左滑），靠画面还动不动判断到边。"""
     phase = getattr(task, "_repair_phase", "right")
     if phase == "look":
         return _halt(
@@ -2818,7 +3509,7 @@ def _pan_east_for_4_2(task, image, clf) -> StepResult:
             clf,
             clf.scene,
             "未找到 4-2",
-            "已到达南赛拉姆地区右边界，仍然没有同时看到「地下遗迹」和它左边带任务对话圈的 4-2，已停止。"
+            "已到达南赛拉姆地区右边界，仍然没有看到 4-2 旗帜，已停止。"
             "不会把 4-1、4-3 或 4-Z 当成 4-2，也不会编造坐标，不会点气泡、地下遗迹或「扫荡」。",
         )
 
@@ -2836,10 +3527,10 @@ def _pan_east_for_4_2(task, image, clf) -> StepResult:
                 "不会把 4-1、4-3 或 4-Z 当成 4-2，也不会编造坐标。",
             )
         task._repair_swipes = swipes + 1
-        action = navigation._swipe(image, "east")
+        action = _short_region_swipe(image, "east")
         action.message = (
             "这一帧没法判断南赛拉姆地区图有没有移动，不把它当成边界。"
-            "4-2 在最右边、地下遗迹左边，把右边拉进画面（手指左滑，大划到底）。"
+            "4-2 在最右边、地下遗迹左边，把右边短距离拉进画面（手指左滑）。"
             f"第 {task._repair_swipes} 次。不要点地下遗迹、4-1、4-3、4-Z、气泡或「扫荡」。"
         )
         return _swipe_step(clf, action)
@@ -2853,7 +3544,7 @@ def _pan_east_for_4_2(task, image, clf) -> StepResult:
             clf,
             clf.scene,
             "未找到 4-2",
-            "已到达南赛拉姆地区右边界，画面不再移动，仍然没有同时看到「地下遗迹」和它左边带任务对话圈的 4-2，已停止。"
+            "已到达南赛拉姆地区右边界，画面不再移动，仍然没有看到 4-2 旗帜，已停止。"
             "不会把 4-1、4-3 或 4-Z 当成 4-2，也不会编造坐标，不会点气泡、地下遗迹或「扫荡」。",
         )
 
@@ -2867,22 +3558,23 @@ def _pan_east_for_4_2(task, image, clf) -> StepResult:
             "不会继续无限滑动，也不会把 4-1、4-3 或 4-Z 当成 4-2。",
         )
     task._repair_swipes = swipes + 1
-    action = navigation._swipe(image, "east")
+    action = _short_region_swipe(image, "east")
     action.message = (
-        "4-2 在南赛拉姆地区最右边、地下遗迹左边，还看不到这个地标。"
-        "往右大划，把右边拉进画面（手指左滑，划到底）。"
-        f"第 {task._repair_swipes} 次。滑完先找「地下遗迹」，再点它左边带对话圈的 4-2。"
+        "4-2 在南赛拉姆地区最右边、地下遗迹左边，还看不到 4-2 旗帜。"
+        "往右短滑，把右边拉进画面（手指左滑）。"
+        f"第 {task._repair_swipes} 次。滑完编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。"
         "不要点这个入口，不要点 4-1、4-3 或 4-Z，也不要点气泡或「扫荡」。"
     )
     return _swipe_step(clf, action)
 
 
 def step_find_4_2(task, image, clf):
-    """收集维修材料：在南赛拉姆地区点 4-2 旗帜，再去选关页与维修工人对话两次。
+    """在南赛拉姆地区点 4-2 旗帜，再去选关页与维修工人对话。
 
-    4-2 在地下遗迹左边，进探索后常常要往右大划才能看到。
-    必须先认出「地下遗迹」，再点它左边带对话圈的 4-2。看不见地标就大划向东，到边还没有就停下。
+    4-2 在地区图最右边一带：先整行向左划两次、再手指从上往下滑 300，
+    三次中间不识别；划完才按「编号 + 旁边的任务对话圈」找一次，找不到就停。
     """
+    quest = getattr(getattr(task, "recipe", None), "name", None) or "收集维修材料"
     if verbs.best_of(task, image, ("stage_enter_gold", "stage_enter", "npc_repair_worker")) is not None:
         return ADVANCE
     if _awaiting(task, "stage_flag_4_2") or "stage_flag_4_2" not in task.by_id:
@@ -2891,53 +3583,45 @@ def step_find_4_2(task, image, clf):
             clf,
             clf.scene,
             "关卡裁切还没有",
-            "「收集维修材料」要进南赛拉姆 4-2。4-2 旗帜裁切还没有。不会改点 4-1、4-3 或 4-Z，也不会点「扫荡」。",
+            f"「{quest}」要进南赛拉姆 4-2。4-2 旗帜裁切还没有。不会改点 4-1、4-3 或 4-Z，也不会点「扫荡」。",
         )
-    if _awaiting(task, _UNDERGROUND_RUINS_ID) or _UNDERGROUND_RUINS_ID not in task.by_id:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "地标裁切还没有",
-            "「收集维修材料」要先认出「地下遗迹」，再点它左边的 4-2。这个地标裁切还没有。不会猜测点击。",
-        )
+
+    swipes = int(getattr(task, "_repair_swipes", 0))
+    if swipes < _FOUR_2_PRE_SWIPES:
+        if swipes < _FOUR_2_PRE_SWIPES - 1:
+            action = grid.grid_swipe(_A2_SWIPE_FROM, _A2_SWIPE_TO, image=image)
+            action.message = (
+                "4-2 在南赛拉姆地区图最右边：先沿整条横线往左滑，把右边拉进画面"
+                f"（第 {swipes + 1}/{_FOUR_2_PRE_SWIPES} 次）。这几次中间不读编号、不找气泡。"
+                "不要点 4-1、4-3、4-Z、气泡或「扫荡」。"
+            )
+        else:
+            action = grid.grid_swipe(_FOUR_2_DOWN_FROM, _FOUR_2_DOWN_TO, image=image)
+            action.message = (
+                "第三次：手指从下往上推 900（x 不变），把下方的 4-2 拉上来。"
+                f"（第 {swipes + 1}/{_FOUR_2_PRE_SWIPES} 次）划完才读编号、找气泡。"
+                "不要点 4-1、4-3、4-Z、气泡或「扫荡」。"
+            )
+        task._repair_swipes = swipes + 1
+        return _swipe_step(clf, action)
+
     message = (
         "点击关卡 4-2 的旗帜和编号（爪印旗、三星和「4-2」）。"
-        "必须先看到「地下遗迹」，再点它左边带任务对话圈的 4-2 旗帜。"
+        "编号和旁边的任务对话圈都要对才点。"
         "不要点「地下遗迹」，不要点气泡，不要点 4-1、4-3 或 4-Z，也不要点「扫荡」。"
     )
     clicked = _click_4_2(task, image, clf, message)
     if clicked is not None:
         _reset_4_2_search(task)
         return clicked
-    ruins = _find_underground_ruins(task, image)
-    if ruins is not None:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "未找到 4-2",
-            "已经看到「地下遗迹」，但没有同时看到它左边带任务对话圈的 4-2，已停止。"
-            "不会把 4-1、4-3 或 4-Z 当成 4-2，也不会再往别处滑，不会点遗迹、气泡或「扫荡」。",
-        )
-    on_map = clf.scene in {
-        Scene.STAGE_MAP,
-        Scene.STAGE_DESERT,
-        Scene.STAGE_1_3,
-        Scene.STAGE_9_7,
-    } or _on_region_map(task, image)
-    if not on_map:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "未找到 4-2",
-            "要去南赛拉姆 4-2 做「收集维修材料」，但现在不像在地区图上，也没有同时看到「地下遗迹」和它左边带对话圈的 4-2。"
-            "不会把 4-1、4-3 或 4-Z 当成 4-2，也不会编造坐标，不会点「扫荡」。",
-        )
-    return _pan_east_for_4_2(task, image, clf)
-
-
+    return _halt(
+        task,
+        clf,
+        clf.scene,
+        "未找到 4-2",
+        "三次划屏之后，画面里仍然没有「4-2 旗帜 + 编号 + 旁边的任务对话圈」，已停止。"
+        "不会把 4-1、4-3 或 4-Z 当成 4-2，也不会再继续滑，不会点气泡、地下遗迹或「扫荡」。",
+    )
 
 
 _SWEET_CAVE_ID = "stage_map_sweet_cave"
@@ -3296,47 +3980,23 @@ def _find_spring_bubbles(task, image) -> list:
 
 
 def _click_2_11(task, image, clf, message: str):
-    """只有同时看到小屋、它下方的 2-11 旗帜、以及旁边的任务对话圈时才点旗帜。"""
-    house = _find_wagon_house(task, image)
-    if house is None:
+    """编号是 2-11、旁边有任务气泡才点（形状气泡 + OCR 读编号）。不点气泡。"""
+    if "stage_flag_2_11" not in task.by_id:
         return None
-    bubbles = _find_spring_bubbles(task, image)
-    if not bubbles:
+    picked = _pick_stage_by_bubble_then_id(task, image, "stage_flag_2_11", "2-11")
+    if picked is None:
         return None
-    match = None
-    if "stage_flag_2_11" in task.by_id:
-        match = task._require(image, "stage_flag_2_11")
-    if match is None:
-        return None
-    if not _flag_below_wagon_house(match, house):
-        logger.info(
-            "看到小屋@%s，但 2-11 候选@%s 分 %.3f 不在它下方，不点，避免把 2-10 / 2-12 当成 2-11。",
-            house.box.center,
-            match.box.center,
-            match.score,
-        )
-        return None
-    if not any(_near_quest_bubble(match, bubble) for bubble in bubbles):
-        return None
-    conflict = _overlapping_other_flag(task, image, match, "stage_flag_2_11")
-    if conflict is not None:
-        logger.info(
-            "2-11 候选和「%s」重叠（2-11=%.3f，冲突=%.3f），不点。",
-            conflict.template_id,
-            match.score,
-            conflict.score,
-        )
-        return None
-    task.step_armed = True
+    match = picked.flag
+    extras = list(picked.bubbles)
     helped = (
-        f"{message} 已看到 2-5 右边的小屋（分 {house.score:.3f}），"
-        f"旗帜在它下方，分 {match.score:.3f}，并用旁边的任务对话圈确认是 2-11。"
-        "只点旗帜，不点小屋，不点对话圈，也不点 2-10、2-12、2-5 或 2-6。"
+        f"{message} {picked.reason}，旗帜分 {match.score:.3f}。"
+        "只点旗帜，不点对话圈，也不点 2-10、2-12、2-5 或 2-6。"
     )
+    task.step_armed = True
     return task._click_result(
         clf.scene,
         clf,
-        list(clf.matches) + [house, match] + bubbles,
+        list(clf.matches) + [match] + extras,
         match,
         helped,
     )
@@ -3349,31 +4009,25 @@ def _reset_2_11_search(task) -> None:
 
 
 def step_find_2_11(task, image, clf):
-    """在莉安湖地区图上找 2-11。看不见就从左边缘划到中间；看见小屋和带气泡的旗帜再点。"""
+    """在莉安湖地区图上找 2-11。看不见就从左边缘划到中间。
+
+    旗帜对上阈值才点。对话圈是第一辅助，小屋是第二辅助，不确定时用来校验。
+    """
     if verbs.best_of(task, image, ("stage_enter_gold", "stage_enter", "npc_hot_spring")) is not None:
         _reset_2_11_search(task)
         return ADVANCE
     flag = task.recipe.stage_flag_template or "stage_flag_2_11"
     if _awaiting(task, flag) or flag not in task.by_id:
         return _halt(task, clf, clf.scene, "关卡裁切还没有", "「温泉治疗」的 2-11 旗帜裁切还没有，不会编造坐标去点。")
-    if _awaiting(task, _WAGON_HOUSE_ID) or _WAGON_HOUSE_ID not in task.by_id:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "小屋裁切还没有",
-            "要先认出 2-5 右边的小屋再点 2-11，但这块辅助识别还没有。不会编造坐标，也不会点「扫荡」。",
-        )
     message = (
         "点击关卡 2-11 的旗帜和编号（爪印旗、三星和「2-11」）。"
-        "必须先看到 2-5 右边、2-6 左边的小屋，再点它下方带任务对话圈的 2-11 旗帜。"
+        "编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。"
         "不要点小屋，不要点气泡，不要点 2-10、2-12、2-5 或 2-6，也不要点「扫荡」。"
     )
     clicked = _click_2_11(task, image, clf, message)
     if clicked is not None:
         _reset_2_11_search(task)
         return clicked
-
     on_map = clf.scene in {
         Scene.STAGE_MAP,
         Scene.STAGE_DESERT,
@@ -3386,7 +4040,7 @@ def step_find_2_11(task, image, clf):
             clf,
             clf.scene,
             "未找到 2-11",
-            "要去莉安湖 2-11 做「温泉治疗」，但现在不像在地区图上，也没有同时看到小屋和它下方带对话圈的 2-11。"
+            "要去莉安湖 2-11 做「温泉治疗」，但现在不像在地区图上，也没有看到 2-11 旗帜。"
             "不会把 2-10、2-12 或其他旗帜当成 2-11，也不会编造坐标，不会点「扫荡」。",
         )
 
@@ -3399,7 +4053,7 @@ def step_find_2_11(task, image, clf):
             clf,
             clf.scene,
             "未找到 2-11",
-            "已经从边缘划到中间，画面不再移动，仍然没有同时看到小屋和它下方带任务对话圈的 2-11，已停止。"
+            "已经从边缘划到中间，画面不再移动，仍然没有看到 2-11 旗帜，已停止。"
             "不会改用轻轻划或大划，也不会把 2-10、2-12 当成 2-11，不会点气泡或「扫荡」。",
         )
     if swipes >= _SPRING_SWIPE_CAP:
@@ -3408,16 +4062,16 @@ def step_find_2_11(task, image, clf):
             clf,
             clf.scene,
             "未找到 2-11",
-            "已经从左边缘向中间滑过几次，仍然没有同时看到小屋和它下方带任务对话圈的 2-11，已停止。"
+            "已经从左边缘向中间滑过几次，仍然没有看到 2-11 旗帜，已停止。"
             "不会继续大划，也不会编造坐标，不会点「扫荡」。",
         )
     task.map_swipes = swipes + 1
     task._spring_prev = signature
-    action = navigation._edge_to_center_swipe(image, "west")
+    action = navigation._edge_to_center_swipe(image, "east")
     action.message = (
-        f"莉安湖地区还看不到位于中间的 2-11。按住左边缘划到中间（屏幕内容往右），"
-        f"不要从中间划到边缘，也不要大划。第 {task.map_swipes}/{_SPRING_SWIPE_CAP} 次。"
-        "看见小屋和它下方带对话圈的 2-11 再点旗帜，不要点气泡或「扫荡」。"
+        f"莉安湖地区还看不到 2-11。按住右边缘划到中间（屏幕内容往左），"
+        f"不要大划。第 {task.map_swipes}/{_SPRING_SWIPE_CAP} 次。"
+        "编号和旁边气泡都对上才点旗帜，不要点气泡或「扫荡」。"
     )
     return _swipe_step(clf, action)
 
@@ -3464,48 +4118,24 @@ def _flag_above_right_of_c1_house(flag, house) -> bool:
 
 
 def _click_4_21(task, image, clf, message: str):
-    """只有同时看到 4-C1 左边小屋、它右上方的 4-21 旗帜、以及旁边的任务对话圈时才点旗帜。"""
-    house = _find_c1_house(task, image)
-    if house is None:
-        return None
-    bubbles = _find_4_21_bubbles(task, image)
-    if not bubbles:
-        return None
+    """编号是 4-21、旁边有任务气泡才点（形状气泡 + OCR 读编号）。不点气泡。"""
     flag_id = task.recipe.stage_flag_template or "stage_flag_4_21"
     if flag_id not in task.by_id:
         return None
-    match = task._require(image, flag_id)
-    if match is None:
+    picked = _pick_stage_by_bubble_then_id(task, image, flag_id, "4-21")
+    if picked is None:
         return None
-    if not _flag_above_right_of_c1_house(match, house):
-        logger.info(
-            "看到 4-C1 左边小屋 @%s，但 4-21 候选 @%s 分 %.3f 不在它右上方，不点，避免把 4-22 或 4-C1 当成 4-21。",
-            house.box.center,
-            match.box.center,
-            match.score,
-        )
-        return None
-    if not any(_near_quest_bubble(match, bubble) for bubble in bubbles):
-        return None
-    conflict = _overlapping_other_flag(task, image, match, flag_id)
-    if conflict is not None:
-        logger.info(
-            "4-21 候选和「%s」重叠（4-21=%.3f，冲突=%.3f），不点，避免把 4-22 / 4-23 / 4-C1 当成 4-21。",
-            conflict.template_id,
-            match.score,
-            conflict.score,
-        )
-        return None
+    match = picked.flag
+    extras = list(picked.bubbles)
     task.step_armed = True
     helped = (
-        f"{message} 已看到 4-C1 左边小屋（分 {house.score:.3f}），"
-        f"旗帜在它右上方，分 {match.score:.3f}，并用旁边的任务对话圈确认是 4-21。"
-        "只点旗帜，不点小屋，不点对话圈，也不点 4-22、4-23、4-C1、底部「矿洞」「回程」或「探索队」。"
+        f"{message} {picked.reason}，旗帜分 {match.score:.3f}。"
+        "只点旗帜，不点对话圈，也不点 4-22、4-23、4-C1、底部「矿洞」「回程」或「探索队」。"
     )
     return task._click_result(
         clf.scene,
         clf,
-        list(clf.matches) + [house, match] + bubbles,
+        list(clf.matches) + [match] + extras,
         match,
         helped,
     )
@@ -3555,7 +4185,7 @@ def step_talk_mejita(task, image, clf):
 
 
 def step_find_4_21(task, image, clf):
-    """在南赛拉姆地区图上找 4-21。进入探索后不用滑动；默认视角看不到就停。"""
+    """在南赛拉姆地区图上找 4-21。先横划 1000→600、再下滑 600，然后才找旗帜。"""
     if verbs.best_of(
         task,
         image,
@@ -3572,14 +4202,34 @@ def step_find_4_21(task, image, clf):
             "「保证商路畅通」（南赛拉姆）要在南赛拉姆地区右下点 4-21 旗帜。"
             "这张裁切还没有。不会猜位置，也不会滑动。",
         )
-    if _awaiting(task, _C1_HOUSE_ID) or _C1_HOUSE_ID not in task.by_id:
-        return _halt(
-            task,
+    swipes = int(getattr(task, "_find_4_21_swipes", 0) or 0)
+    if swipes == 0:
+        task._find_4_21_swipes = 1
+        return _swipe_step(
             clf,
-            clf.scene,
-            "小屋裁切还没有",
-            "「保证商路畅通」（南赛拉姆）要先认出 4-C1 左边的小屋，再点它右上方的 4-21。"
-            "这张裁切还没有。不会把底部「矿洞」当成地标，也不会滑动。",
+            PlannedAction(
+                kind="swipe",
+                label="向左划地图找 4-21",
+                x=1000,
+                y=960,
+                x2=600,
+                y2=960,
+                message="默认视角看不到 4-21：先手指向左划一下（1000→600），把右边拉进画面。",
+            ),
+        )
+    if swipes == 1:
+        task._find_4_21_swipes = 2
+        return _swipe_step(
+            clf,
+            PlannedAction(
+                kind="swipe",
+                label="向下划地图找 4-21",
+                x=540,
+                y=1300,
+                x2=540,
+                y2=700,
+                message="再向下划一下（手指 1300→700），然后把下面一段拉进画面，再找 4-21。",
+            ),
         )
     clicked = _click_4_21(
         task,
@@ -3594,12 +4244,281 @@ def step_find_4_21(task, image, clf):
         clf,
         clf.scene,
         "未找到 4-21",
-        "进入探索后不用滑动就能看到 4-21，它在画面右下。"
-        "必须同时看到 4-C1 左边的小屋和带任务对话圈的 4-21 旗帜才点旗帜。"
-        "看不见小屋时，即使旗帜分很高也不点，以免把 4-22 或 4-C1 当成 4-21。"
-        "默认视角同时看不到这两样就停下，不要自行滑动。"
-        "不要点小屋，不要点气泡，不要点 4-22、4-23、4-C1，"
-        "也不要点底部「矿洞」「回程」「探索队」，更不要点「扫荡」或「结晶矿洞」。",
+        "已横划 1000→600、下滑 600，仍没看到带任务气泡的 4-21，停下，不再多划。"
+        "编号是 4-21、旁边有任务气泡才点旗帜。"
+        "不要点气泡、4-22、4-23、4-C1，也不要点底部「矿洞」「回程」「探索队」或「扫荡」。",
+    )
+
+
+def step_talk_lilitos_shopkeeper(task, image, clf):
+    """在王城莉莉托斯商店点「王城商店老板娘」的头像。不点气泡，也不点购买或底部按钮。"""
+    if clf.scene is Scene.STORY_DIALOG:
+        return ADVANCE
+    npc = task.recipe.npc_template or "npc_mejita"
+    if _awaiting(task, npc) or npc not in task.by_id:
+        return _halt(
+            task,
+            clf,
+            clf.scene,
+            "老板娘裁切还没有",
+            "「保证商路畅通」（王城莉莉托斯）要在商店里点「王城商店老板娘」的头像。"
+            "这张裁切还没有（待补图）。不会猜一张脸，也不要点「购买全部」「购买」「离开」"
+            "「时装」「兑换」或「氪金」，更不要点底部名字牌。",
+        )
+    match = task._require(image, npc)
+    if match is not None:
+        task.step_armed = True
+        return task._click_result(
+            clf.scene,
+            clf,
+            list(clf.matches) + [match],
+            match,
+            "在商店点击「王城商店老板娘」的头像，不要点气泡，也不要点「购买全部」「购买」"
+            "「离开」「时装」「兑换」或「氪金」。",
+        )
+    if _in_shop(task, image):
+        return _halt(
+            task,
+            clf,
+            clf.scene,
+            "未找到老板娘",
+            "已经在商店里，但没有匹配到「王城商店老板娘」的头像。"
+            "不会点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」，也不会点底部名字牌。",
+        )
+    return _halt(
+        task,
+        clf,
+        clf.scene,
+        "还没进商店",
+        "「保证商路畅通」（王城莉莉托斯）要先在城里进「商店」，再和老板娘对话。"
+        "现在还没看到她。不会点协会、酒馆或探险来代替。",
+    )
+
+
+_1_19_SWIPE_ROWS = 27      # （行, 列）网格里的取点位置，只用来算滑动的起止 y
+_FIND_1_19_BANNER = ("stage_enter_gold", "stage_enter", "stage_node_basic")
+# 1-19 没有单独裁旗：借 2-11 那张给候选位置，编号和气泡另外校验。
+_REQUIRED_1_19_FLAG = "stage_flag_2_11"
+
+
+def step_find_1_19(task, image, clf):
+    """在王城莉莉托斯地区图上找 1-19：进图先手指向上滑 600 像素看最下面，再匹配旗帜。"""
+    if verbs.best_of(task, image, _FIND_1_19_BANNER) is not None:
+        return ADVANCE
+    flag = task.recipe.stage_flag_template or _REQUIRED_1_19_FLAG
+    if _awaiting(task, flag) or flag not in task.by_id:
+        return _halt(
+            task,
+            clf,
+            clf.scene,
+            "1-19 旗帜裁切还没有",
+            "「保证商路畅通」（王城莉莉托斯）要在王城地区图点 1-19 的初步探索，不是深入或完全。"
+            "关卡裁切还没有（待补图）。不会滑动去猜位置，也不会点「扫荡」或其他关卡。",
+        )
+    picked = _pick_stage_by_bubble_then_id(task, image, flag, "1-19")
+    if picked is not None:
+        match = picked.flag
+        task.step_armed = True
+        return task._click_result(
+            clf.scene,
+            clf,
+            list(clf.matches) + [match] + list(picked.bubbles),
+            match,
+            f"点击关卡「1-19」的旗帜。{picked.reason}，旗帜分 {match.score:.3f}。"
+            "只点旗帜，不点对话圈，也不要点 1-2、1-3、1-4、底部「回程」「矿洞」「探索队」或「扫荡」。",
+        )
+    if getattr(task, "map_swipes", 0) >= 1:
+        return _halt(
+            task,
+            clf,
+            clf.scene,
+            "未找到 1-19",
+            "「保证商路畅通」（王城莉莉托斯）已向下看过一次，仍然没有 1-19 旗帜。"
+            "不会再多滑，也不会点 1-2、1-3、1-4 或「扫荡」。",
+        )
+    task.map_swipes = getattr(task, "map_swipes", 0) + 1
+    height, width = image.shape[:2]
+    x = width // 2
+    action = PlannedAction(
+        kind="swipe",
+        label="向下看 600 像素",
+        x=x,
+        y=int(round(height * 1300 / 1920)),
+        x2=x,
+        y2=int(round(height * 700 / 1920)),
+        message=(
+            "进图后先往下看：手指从下往上划 600 像素（y 从 1300 到 700，y2 < y1），"
+            "让视野露出地图最下面，再找 1-19 旗帜。不要左右横划，也不要划反方向。"
+            "不要点「扫荡」或 1-2、1-3、1-4。"
+        ),
+    )
+    return StepResult(
+        scene=clf.scene,
+        reason=clf.reason,
+        matches=list(clf.matches),
+        action=action,
+        status="continue",
+        message=action.message,
+    )
+
+
+def step_travel_langren(task, image, clf):
+    """纳尔本接完 → 去浪人岬。只换导航目标，走地图交给公共寻路。"""
+    task.travel_place = LANGREN
+    if navigation.in_city(task, image) and navigation.city_is_target(task, image, clf):
+        return ADVANCE
+    return _wait(
+        task,
+        clf,
+        clf.scene,
+        "正在前往浪人岬",
+        "目标已切成浪人岬，正在按公共寻路走过去（大地图、地区页签、城内入口都由导航负责）。"
+        "这一步不自己点「回程」「大地图」或城名，也不点「扫荡」。",
+    )
+
+
+def step_travel_home(task, image, clf):
+    """5-A7 打完 → 回纳尔本。目标还给配方地点，同样交给公共寻路。"""
+    task.travel_place = None
+    # 连打时 phase 停在 IN_BATTLE：导航见它就直接返回 None，必须拨回 GO_STAGE 才会走图。
+    task.phase = Phase.GO_STAGE
+    if navigation.in_city(task, image) and navigation.city_is_target(task, image, clf):
+        return ADVANCE
+    return _wait(
+        task,
+        clf,
+        clf.scene,
+        "正在返回纳尔本",
+        "目标已切回纳尔本，正在按公共寻路走回去。这一步不自己点「回程」「大地图」或城名，"
+        "也不点「扫荡」。",
+    )
+
+
+def step_find_5_a7(task, image, clf):
+    """纳尔本 → 浪人岬地区图上找 5-A7：只看编号，不找气泡、不滑动。"""
+    if verbs.best_of(task, image, ("stage_enter_gold", "stage_enter")) is not None:
+        return ADVANCE
+    picked = _pick_stage_by_id_only(task, image, "5-A7")
+    if picked is None:
+        return _halt(
+            task,
+            clf,
+            clf.scene,
+            "未找到 5-A7",
+            "这一屏没有读到编号「5-A7」的旗子。这一条不看气泡，也不会滑动去猜位置，"
+            "不会点 5-A2 或别的关卡，也不会点「扫荡」。",
+        )
+    match = picked.flag
+    task.step_armed = True
+    return task._click_result(
+        clf.scene,
+        clf,
+        list(clf.matches) + [match],
+        match,
+        f"点击关卡「5-A7」的旗帜。{picked.reason}，旗帜分 {match.score:.3f}。"
+        "只点旗帜，不点 5-A2 或别的关卡，也不要点「扫荡」。",
+    )
+
+
+def step_enter_5_a7_full(task, image, clf):
+    """5-A7 选关页：确认箭头压在「完全探索」上，再点「进入」。不点「扫荡」。
+
+    照扫荡 2-11-3 已走通的做法：点文字上方 45 像素的星星，用橙色双箭头核对选中态。
+    """
+    from src.tasks.sweep_2_11_3 import _FULL_NODE_STAR_LIFT, _arrow_above, match_full_node
+
+    scene = clf.scene
+    if scene in {Scene.BATTLE, Scene.VICTORY, Scene.LOOT_REWARD, Scene.STORY_DIALOG}:
+        return ADVANCE
+    full = match_full_node(task.by_id.get("stage_node_full"), image)
+    if full is None:
+        return _wait(
+            task,
+            clf,
+            scene,
+            "等确认完全探索",
+            "这一帧没认出「完全探索」节点，先等一帧确认选中态，不盲点「进入」。",
+        )
+    arrow = task._require(image, "stage_node_selected_arrow")
+    if _arrow_above(arrow, full):
+        enter = verbs.best_of(task, image, ("stage_enter_gold", "stage_enter"))
+        if enter is None:
+            return _wait(
+                task,
+                clf,
+                scene,
+                "等待进入",
+                "箭头已在「完全探索」上，但还没出现「进入」。先等下一帧，不点「扫荡」。",
+            )
+        task.node_selected = True
+        return verbs.press_stage_enter(
+            task,
+            image,
+            clf,
+            scene,
+            enter.template_id,
+            "5-A7「完全探索」已选中（橙色箭头就在它上方），点「进入」开打。不要点「扫荡」。",
+        )
+    # 箭头还在别的节点上：点「完全探索」的星星（文字上方 45 像素），点文字游戏不响应。
+    x, y = full.box.center[0], max(0, full.box.y - _FULL_NODE_STAR_LIFT)
+    task.node_selected = True
+    task.step_armed = True
+    action = PlannedAction(
+        kind="click",
+        label=full.label,
+        x=x,
+        y=y,
+        match=full,
+        message=(
+            "箭头不在「完全探索」上，先点它的星星（文字上方）选中 5-A7-3。"
+            "不点「初步探索」「深入探索」，也不要点「进入」或「扫荡」。"
+        ),
+    )
+    return StepResult(
+        scene=scene,
+        reason=clf.reason,
+        matches=list(clf.matches) + [full],
+        action=action,
+        status="continue",
+        message=action.brief(),
+    )
+
+
+def step_enter_1_19_basic(task, image, clf):
+    """1-19 选关页：点「初步探索」的星星；出现「进入」再点「进入」。不点「扫荡」。"""
+    scene = clf.scene
+    if scene in {Scene.BATTLE, Scene.VICTORY, Scene.LOOT_REWARD, Scene.STORY_DIALOG}:
+        return ADVANCE
+    enter = verbs.best_of(task, image, ("stage_enter_gold", "stage_enter"))
+    if enter is not None:
+        task.step_armed = True
+        return task._click_result(
+            scene,
+            clf,
+            list(clf.matches) + [enter],
+            enter,
+            "已选中 1-19「初步探索」，点击「进入」。不要点「扫荡」，也不要点深入或完全探索。",
+        )
+    if getattr(task, "node_selected", False):
+        return None
+    match = verbs.best_of(task, image, ("stage_node_basic", "stage_node_basic_09"))
+    if match is not None:
+        task.node_selected = True
+        task.step_armed = True
+        return task._click_result(
+            scene,
+            clf,
+            list(clf.matches) + [match],
+            match,
+            "点击 1-19「初步探索」的星星。不要点气泡或「扫荡」。"
+            "战斗自己开始就进入战斗；出现「进入」再点「进入」。不要改点深入或完全探索。",
+        )
+    return _halt(
+        task,
+        clf,
+        clf.scene,
+        "未找到初步探索",
+        "已在 1-19 选关页，但没有匹配到「初步探索」的星星。不会点「扫荡」，也不会改点深入或完全探索。",
     )
 
 
@@ -3693,64 +4612,38 @@ def _find_8_b4_bubbles(task, image) -> list:
 
 
 def _click_8_b4(task, image, clf, message: str):
-    """只有同时看到木瞭望塔、它下方的 8-B4 旗帜、以及旁边的任务对话圈时才点旗帜。"""
+    """编号是 8-B4、旁边有任务对话圈才点。地标只是辅助，不能否决。不点瞭望塔，不点气泡。"""
+    if _B4_FLAG_ID not in task.by_id:
+        return None
+    picked = _pick_live_stage_flag(task, image, "8-B4", _B4_FLAG_ID)
+    if picked is None:
+        return None
+    match = picked.flag
     tower = _find_8_b4_tower(task, image)
-    if tower is None:
-        return None
-    bubbles = _find_8_b4_bubbles(task, image)
-    if not bubbles:
-        return None
-    match = None
-    if _B4_FLAG_ID in task.by_id:
-        match = task._require(image, _B4_FLAG_ID)
-    if match is None and _B4_FLAG_ID in task.by_id:
-        raw = find_template(
-            image,
-            task.by_id[_B4_FLAG_ID],
-            threshold=0.0,
-            ocr=getattr(task, "ocr", None),
-        )
-        if raw is not None and raw.score >= _BUBBLE_HELP_SCORE:
-            match = raw
-    if match is None:
-        return None
-    if not _flag_below_tower(match, tower):
-        logger.info(
-            "看到木瞭望塔@%s，但 8-B4 候选@%s 分 %.3f 不在它下方附近，不点，避免把 8-D5 或其他旗当成 8-B4。",
-            tower.box.center,
-            match.box.center,
-            match.score,
-        )
-        return None
-    if not any(_near_quest_bubble(match, bubble) for bubble in bubbles):
-        return None
-    conflict = _overlapping_other_flag(task, image, match, _B4_FLAG_ID)
-    if conflict is not None:
-        logger.info(
-            "8-B4 候选和「%s」重叠（8-B4=%.3f，冲突=%.3f），不点。",
-            conflict.template_id,
-            match.score,
-            conflict.score,
-        )
-        return None
-    task.step_armed = True
+    landmark_ok = None if tower is None else _flag_below_tower(match, tower)
+    extras, seen = list(picked.bubbles), ["任务对话圈"]
+    if tower is not None and landmark_ok:
+        extras.append(tower)
+        seen.append("木瞭望塔")
     helped = (
-        f"{message} 已看到左上方木瞭望塔（分 {tower.score:.3f}），"
-        f"旗帜在它下方，分 {match.score:.3f}，并用旁边的任务对话圈确认是 8-B4。"
-        "只点旗帜，不点瞭望塔，不点对话圈，也不点 8-D5、8-D4、8-C1 或其他旗帜。"
+        f"{message} {picked.reason}，已看到旁边的"
+        + "和".join(seen)
+        + f"作为辅助，旗帜分 {match.score:.3f}。"
+        "只点旗帜，不点瞭望塔，不点对话圈，也不点 8-D5、8-D4、8-C1、8-C2 或其他旗帜。"
         "不要点底部「矿洞」「回程」或「探索队」，也不要点「扫荡」。"
     )
+    task.step_armed = True
     return task._click_result(
         clf.scene,
         clf,
-        list(clf.matches) + [tower, match] + bubbles,
+        list(clf.matches) + [match] + extras,
         match,
         helped,
     )
 
 
 def step_find_8_b4(task, image, clf):
-    """在利特利尔大区地区图上找 8-B4。看不见就从右边缘向左边缘轻轻划一下，只划一次，还没有就停。"""
+    """在利特利尔大区地区图上找 8-B4。看不见就从右边缘往左短滑一下，只划一次，还没有就停。不要划到左边缘。"""
     if verbs.best_of(
         task,
         image,
@@ -3767,19 +4660,10 @@ def step_find_8_b4(task, image, clf):
             "「受困的同伴」要在利特利尔大区点 8-B4 的初步探索，不是深入或完全。"
             "关卡裁切还没有。不会编造点击，也不会点「扫荡」。",
         )
-    if _awaiting(task, _B4_TOWER_ID) or _B4_TOWER_ID not in task.by_id:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "瞭望塔裁切还没有",
-            "「受困的同伴」要先认出 8-B4 左上方的木瞭望塔，再点它下方的 8-B4。"
-            "这张裁切还没有。不会把底部「矿洞」当成地标，也不会编造点击。",
-        )
     message = (
         "点击关卡 8-B4 的旗帜和编号（爪印旗、三星和「8-B4」）。"
-        "必须先看到左上方的木瞭望塔，再点它下方带任务对话圈的 8-B4 旗帜。"
-        "不要点瞭望塔，不要点气泡，不要点 8-D5、8-D4 或 8-C1，"
+        "编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。"
+        "不要点瞭望塔，不要点气泡，不要点 8-D5、8-D4、8-C1 或 8-C2，"
         "也不要点底部「矿洞」「回程」「探索队」或「扫荡」。"
     )
     clicked = _click_8_b4(task, image, clf, message)
@@ -3800,8 +4684,8 @@ def step_find_8_b4(task, image, clf):
             clf.scene,
             "未找到 8-B4",
             "「受困的同伴」要去利特利尔大区 8-B4 打初步探索，不是深入或完全。"
-            "现在不像在地区图上，也没有同时看到木瞭望塔和它下方带对话圈的 8-B4。"
-            "不会改点 8-D5、8-D4 或 8-C1，也不会编造坐标，不会点「扫荡」。",
+            "现在不像在地区图上，也没有看到 8-B4 旗帜。"
+            "不会改点 8-D5、8-D4、8-C1 或 8-C2，也不会编造坐标，不会点「扫荡」。",
         )
 
     if getattr(task, "_b4_swiped", False):
@@ -3810,19 +4694,19 @@ def step_find_8_b4(task, image, clf):
             clf,
             clf.scene,
             "未找到 8-B4",
-            "已经从右边缘向左边缘轻轻划过一次，仍然没有同时看到木瞭望塔和它下方带任务对话圈的 8-B4，已停止。"
-            "不会再划，不会改点 8-D5、8-D4、8-C1，也不会编造坐标，不会点气泡、瞭望塔、"
+            "已经从右边缘往左短滑过一次，仍然没有看到 8-B4 旗帜，已停止。"
+            "不会再划，不会改点 8-D5、8-D4、8-C1、8-C2，也不会编造坐标，不会点气泡、瞭望塔、"
             "底部「矿洞」「回程」「探索队」或「扫荡」。",
         )
 
     task._b4_swiped = True
-    action = navigation._right_to_left_edge_swipe(image)
+    action = _b4_short_swipe(image)
     action.message = (
-        "在利特利尔大区还没同时看到木瞭望塔和它下方带任务对话圈的 8-B4。"
-        "往右轻轻划一下：手指从屏幕右边缘滑到左边缘，屏幕内容往右。只划这一次，不会再划，也不划到地图边界。"
+        "在利特利尔大区还没看到 8-B4 旗帜。"
+        "往右轻轻短滑一下：手指从屏幕右边缘往左滑一段，不要划到左边缘，屏幕内容往右。只划这一次，不会再划，也不划到地图边界。"
         "不要用从中间划到边缘，也不要从左边缘划到中间，更不要用大划。"
-        "滑完先找瞭望塔，再点它下方的 8-B4 旗帜。"
-        "不要点瞭望塔、气泡、8-D5、8-D4、8-C1，也不要点底部「矿洞」「回程」「探索队」或「扫荡」。"
+        "滑完编号和旁边的任务对话圈都要对才点，缺一个继续找。地标只是辅助，不能否决已经对上编号和气泡的旗。"
+        "不要点瞭望塔、气泡、8-D5、8-D4、8-C1、8-C2，也不要点底部「矿洞」「回程」「探索队」或「扫荡」。"
     )
     return _swipe_step(clf, action)
 
@@ -3898,7 +4782,16 @@ _HANDLERS = {
     "talk_metaya": step_talk_metaya,
     "leave_shop": step_leave_shop,
     "fight_5_a2": step_fight_5_a2,
+    "fight_2_9": step_fight_2_9,
+    "fight_2_20": step_fight_2_20,
     "enter_5_a2_basic": step_enter_5_a2_basic,
+    "talk_lilitos_shopkeeper": step_talk_lilitos_shopkeeper,
+    "find_1_19": step_find_1_19,
+    "enter_1_19_basic": step_enter_1_19_basic,
+    "travel_langren": step_travel_langren,
+    "travel_home": step_travel_home,
+    "find_5_a7": step_find_5_a7,
+    "enter_5_a7_full": step_enter_5_a7_full,
     "fight_5_5": step_fight_5_5,
     "find_4_7": step_find_4_7,
     "find_4_2": step_find_4_2,

@@ -1,4 +1,6 @@
 .venv/
+.venv-test/
+.venv-ui-test/
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -10,3 +12,5 @@ build/
 .DS_Store
 Thumbs.db
 captures/
+data/
+tmp/

@@ -664,7 +664,6 @@ def test_receive_retries_when_button_still_visible(templates, screens):
     """已经点过接收但按钮还在，说明没接上，要再点接收，不能返回离开。"""
     task = DailyCommissionTask(specs=templates, recipe=get_recipe("换换口味"))
     task.phase = Phase.GO_STAGE
-    task.step_index = task.recipe.steps.index("accept_board")
     result = task.plan(screens["quest_detail"])
     assert result.action is not None
     assert result.action.kind == "click"

@@ -123,6 +123,8 @@ class DailyCommissionTask(TaskBase):
         self.fights_done = 0
         self.victory_counted = False
         self.loot_kind: str | None = None
+        # 找关卡连续 halt_missing 的次数：够了才记失败换下一条。
+        self._find_retry_count = 0
         self.step_index = 0
         self.step_armed = False
         self.node_selected = False
@@ -198,6 +200,8 @@ class DailyCommissionTask(TaskBase):
         self.receive_clicks = 0
         self.travel_place = None
         self._find_4_21_swipes = 0
+        # 找关卡连续 halt_missing 的次数：够了才记失败换下一条。
+        self._find_retry_count = 0
         reset_item_check(self)
 
     def _record_sweep_failure(self) -> bool:
@@ -227,9 +231,31 @@ class DailyCommissionTask(TaskBase):
             return False
         return self._record_sweep_failure()
 
+    def _finding_stage_retry_allowed(self, result: StepResult) -> bool:
+        """已接取、正卡在 find_* 这一步时，halt_missing 先按次重试，别急着判失败。"""
+        if result.status != "halt_missing":
+            self._find_retry_count = 0
+            return False
+        if self.phase in {Phase.ACCEPT, Phase.IN_BATTLE}:
+            self._find_retry_count = 0
+            return False
+        steps = getattr(self.recipe, "steps", ()) or ()
+        index = int(getattr(self, "step_index", -1))
+        if not (0 <= index < len(steps)) or not str(steps[index]).startswith("find_"):
+            self._find_retry_count = 0
+            return False
+        self._find_retry_count += 1
+        if self._find_retry_count < config.LIVE_UNKNOWN_RETRY:
+            return True
+        self._find_retry_count = 0
+        return False
+
     def _maybe_skip_failed_sweep_quest(
         self, image_bgr: np.ndarray, result: StepResult
     ) -> StepResult:
+        if self._finding_stage_retry_allowed(result):
+            # 找关卡认不出来常常是这一帧的旗/字在飘：先原样返回，live 会等一下再截图重试。
+            return result
         if result.status not in {"halt_missing", "halt_need_next_screen", "unknown"}:
             return result
         if not self._sweep_skip_allowed():
@@ -1184,8 +1210,15 @@ class DailyCommissionTask(TaskBase):
         patch = image_bgr[860:980, 100:980]
         if patch.size == 0:
             return None
+        # UI 挂的是 CardTitleOcr：它的 find_text 故意返回空（防整屏 OCR），
+        # 这一小块要真认字，就直接用它的底层 RapidOCR。
+        from src.vision.rapid_ocr import CardTitleOcr
+
+        ocr = self.ocr
+        if isinstance(ocr, CardTitleOcr):
+            ocr = ocr._provider
         try:
-            hits = self.ocr.find_text(patch, "已达上限")
+            hits = ocr.find_text(patch, "已达上限")
         except Exception:  # OCR 异常当没认到，按原流程继续
             return None
         if not hits:

@@ -18,11 +18,13 @@ from src.vision.types import Scene
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT_FRAME = ROOT / "data" / "replay" / "20261204-223836-372128" / "step-0187.png"
+UI_LIMIT_FRAME = ROOT / "tests" / "fixtures" / "accept_daily_limit_popup_0228.png"
 
 
-def _image():
-    image = cv2.imread(str(LIMIT_FRAME))
-    assert image is not None, f"缺少回放帧 {LIMIT_FRAME}"
+def _image(path: Path | None = None):
+    target = path or LIMIT_FRAME
+    image = cv2.imread(str(target))
+    assert image is not None, f"缺少回放帧 {target}"
     return image
 
 
@@ -70,3 +72,16 @@ def test_without_ocr_it_does_not_trigger():
     assert result.status != "halt_daily_limit"
     assert result.action is not None and result.action.kind == "wait"
     assert result.action.label == "接收仍可见"
+
+
+def test_ui_card_title_ocr_still_detects_the_limit():
+    """UI 挂的是 CardTitleOcr（find_text 返回空）：这一小块仍要能认到「已达上限」。"""
+    from src.vision.rapid_ocr import CardTitleOcr
+
+    task = _task(ocr=CardTitleOcr(), receive_clicks=3)
+
+    result = task._plan_quest_detail(_image(UI_LIMIT_FRAME), _clf())
+
+    assert result.status == "halt_daily_limit"
+    assert result.action is not None and result.action.label == "今日接收已满"
+    assert result.message == "今日接收委托数已达上限，停止日常。"

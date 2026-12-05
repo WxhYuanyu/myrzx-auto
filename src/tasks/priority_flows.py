@@ -3287,6 +3287,10 @@ def step_fight_5_5(task, image, clf):
 
 
 
+# 4-7：气泡附近裁一块读编号再点星星底座，不再依赖旗模板 / 结晶矿洞。
+_FOUR_7_BUBBLE_REACH_X = 150
+_FOUR_7_CROP_H = 300
+
 _CRYSTAL_CAVE_ID = "nan_seram_crystal_cave"
 # 4-7 在结晶矿洞正上方偏左，不能隔到右边去点 4-6。
 _CAVE_MAX_GAP = 160
@@ -3318,92 +3322,84 @@ def _flag_above_cave(flag, cave) -> bool:
 
 
 def _click_4_7(task, image, clf, message: str):
-    """只有同时看到「结晶矿洞」、它上方的 4-7 旗帜、以及旁边的任务对话圈时才点旗帜。
+    """用气泡 + 编号找 4-7：气泡附近的小框里读编号，读到「4-7」才点它上方的星星底座。
 
-    不要点矿洞本身，不要点右边的 4-6，不要点气泡，也不要点「扫荡」。
-    看不见结晶矿洞时，即使旗帜分很高也不点。
+    不依赖 4-7 旗模板和「结晶矿洞」（都会漂/会挡）。只在气泡附近的小框 OCR，不整屏。
     """
-    cave = _find_crystal_cave(task, image)
-    if cave is None:
-        return None
-    bubbles = _find_quest_bubbles(task, image)
+    from src.tasks.sweep_2_11_3 import _FULL_NODE_STAR_LIFT  # noqa: F401  (保留同族常量参考)
+    from src.vision.bubble_shape import find_bubble_shapes
+    from src.vision.rapid_ocr import CardTitleOcr
+    from src.vision.stage_id import read_stage_id
+    from src.vision.types import Box
+
+    bubbles = find_bubble_shapes(image)
     if not bubbles:
         return None
-    match = None
-    if "stage_flag_4_7" in task.by_id:
-        match = task._require(image, "stage_flag_4_7")
-    if match is None and "stage_flag_4_7" in task.by_id:
-        raw = find_template(
-            image,
-            task.by_id["stage_flag_4_7"],
-            threshold=0.0,
-            ocr=getattr(task, "ocr", None),
+    finder = getattr(task, "ocr", None)
+    if isinstance(finder, CardTitleOcr):
+        # UI 挂的包装 find_text 故意返回空；这一小块要真认字，用它的底层引擎。
+        finder = finder._provider
+
+    for bubble in bubbles:
+        box = Box(
+            x=max(0, int(bubble.x) - _FOUR_7_BUBBLE_REACH_X),
+            y=max(0, int(bubble.y) + int(bubble.h * 0.2)),
+            w=int(bubble.w) + _FOUR_7_BUBBLE_REACH_X * 2,
+            h=_FOUR_7_CROP_H,
         )
-        if raw is not None and raw.score >= _BUBBLE_HELP_SCORE:
-            match = raw
-    if match is None:
-        return None
-    if not _flag_above_cave(match, cave):
-        logger.info(
-            "看到「结晶矿洞」@%s，但 4-7 候选@%s 分 %.3f 不在它上方，不点，避免把 4-6 当成 4-7。",
-            cave.box.center,
-            match.box.center,
-            match.score,
+        read = read_stage_id(image, box)
+        if read.stage_id != "4-7":
+            continue
+        if finder is None:
+            return None
+        crop = image[box.y : box.y + box.h, box.x : box.x + box.w]
+        if crop.size == 0:
+            continue
+        try:
+            hits = finder.find_text(crop, "4-7")
+        except Exception:  # 认字出错就当没看到，不乱点
+            return None
+        hits = [hit for hit in hits if hit.score >= _STAGE_ID_TEXT_MIN_SCORE]
+        if not hits:
+            continue
+        best = max(hits, key=lambda item: item.score)
+        centre = best.box.center
+        x = box.x + int(centre[0])
+        y = max(0, box.y + int(centre[1]) - _STAGE_ID_STAR_LIFT)
+        action = PlannedAction(
+            kind="click",
+            label="4-7",
+            x=x,
+            y=y,
+            match=best,
+            message=(
+                f"{message} 已用任务气泡找到 4-7，并在气泡下方读到编号「4-7」（{read.raw_texts}），"
+                f"点它正上方 {_STAGE_ID_STAR_LIFT} 像素的星星底座。"
+                "不点气泡，不点 4-6 或其他旗帜，也不点「扫荡」。"
+            ),
         )
-        return None
-    if not any(_near_quest_bubble(match, bubble) for bubble in bubbles):
-        return None
-    conflict = _overlapping_other_flag(task, image, match, "stage_flag_4_7")
-    if conflict is not None:
-        logger.info(
-            "4-7 候选和「%s」重叠（4-7=%.3f，冲突=%.3f），不点，避免把 4-6 当成 4-7。",
-            conflict.template_id,
-            match.score,
-            conflict.score,
+        task.step_armed = True
+        return StepResult(
+            scene=clf.scene,
+            reason=clf.reason,
+            matches=list(clf.matches) + [best],
+            action=action,
+            status="continue",
+            message=action.brief(),
         )
-        return None
-    task.step_armed = True
-    helped = (
-        f"{message} 已看到下方「结晶矿洞」（分 {cave.score:.3f}），"
-        f"旗帜在它上方，分 {match.score:.3f}，并用旁边的任务对话圈确认是 4-7。"
-        "只点旗帜，不点「结晶矿洞」，不点对话圈，也不点 4-6 或其他旗帜。"
-    )
-    return task._click_result(
-        clf.scene,
-        clf,
-        list(clf.matches) + [cave, match] + bubbles,
-        match,
-        helped,
-    )
+    return None
 
 
 def step_find_4_7(task, image, clf):
-    """地震防范改造：在南赛拉姆地区点 4-7 旗帜，再去选关页与大妈对话两次。
+    """地震防范改造：在南赛拉姆地区用气泡 + 编号找到 4-7。
 
-    4-7 在结晶矿洞正上方偏左，进入地区后无需滑动就能看到。
-    默认视角下如果同时看不到矿洞和带对话圈的 4-7，就停下，不编造滑动方向。
+    不再依赖 4-7 旗模板和「结晶矿洞」；只看任务气泡与编号文字，找不到就停、不滑动。
     """
     if verbs.best_of(task, image, ("stage_enter_gold", "stage_enter", "npc_dama")) is not None:
         return ADVANCE
-    if _awaiting(task, "stage_flag_4_7") or "stage_flag_4_7" not in task.by_id:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "关卡裁切还没有",
-            "「地震防范改造」要进南赛拉姆 4-7。4-7 旗帜裁切还没有。不会改点 4-6，也不会点「扫荡」。",
-        )
-    if _awaiting(task, _CRYSTAL_CAVE_ID) or _CRYSTAL_CAVE_ID not in task.by_id:
-        return _halt(
-            task,
-            clf,
-            clf.scene,
-            "地标裁切还没有",
-            "「地震防范改造」要先认出「结晶矿洞」，再点它上方的 4-7。这个地标裁切还没有。不会猜测点击。",
-        )
     message = (
-        "点击关卡 4-7 的旗帜和编号（爪印旗、三星和「4-7」）。"
-        "必须先看到「结晶矿洞」，再点它上方带任务对话圈的 4-7 旗帜。"
+        "点击关卡 4-7 的星星底座（编号「4-7」正上方）。"
+        "先用任务气泡定位，再读气泡下方的编号；"
         "不要点「结晶矿洞」，不要点气泡，不要点右边的 4-6，也不要点「扫荡」。"
     )
     clicked = _click_4_7(task, image, clf, message)
@@ -3414,14 +3410,14 @@ def step_find_4_7(task, image, clf):
         Scene.STAGE_DESERT,
         Scene.STAGE_1_3,
         Scene.STAGE_9_7,
-    } or _on_region_map(task, image) or _find_crystal_cave(task, image) is not None
+    } or _on_region_map(task, image)
     if not on_map:
         return _halt(
             task,
             clf,
             clf.scene,
             "未找到 4-7",
-            "要去南赛拉姆 4-7 做「地震防范改造」，但现在不像在地区图上，也没有同时看到「结晶矿洞」和它上方带对话圈的 4-7。"
+            "要去南赛拉姆 4-7 做「地震防范改造」，但现在不像在地区图上，也没有读到编号「4-7」。"
             "不会把 4-6 或其他旗帜当成 4-7，也不会编造坐标或滑动，不会点「扫荡」。",
         )
     return _halt(
@@ -3429,10 +3425,9 @@ def step_find_4_7(task, image, clf):
         clf,
         clf.scene,
         "未找到 4-7",
-        "南赛拉姆地区默认视角下，仍然没有同时看到「结晶矿洞」和它上方带任务对话圈的 4-7，已停止。"
-        "这条进入后无需滑动就能看到，不会自己编滑动方向，也不会把 4-6 当成 4-7，不会点矿洞、气泡或「扫荡」。",
+        "这一屏的气泡附近没有读到编号「4-7」，已停止。"
+        "不看旗模板、不自己滑动，也不会把 4-6 当成 4-7，不会点气泡或「扫荡」。",
     )
-
 
 
 _UNDERGROUND_RUINS_ID = "nan_seram_underground_ruins"

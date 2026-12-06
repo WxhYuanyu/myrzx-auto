@@ -149,11 +149,13 @@ class SweepState:
     tier: CommissionTier = CommissionTier.HIGH
     place_id: str = LILITOS.id
     completed: int = 0
+    # 接取之后才失败的条数：游戏里接了就算用掉一次，所以它也要算进上限。
+    failed_after_accept: int = 0
     # 这一档里已经在今天做过的 quest_id，避免同一条反复接。
     finished_ids: set[str] = field(default_factory=set)
     # 真正占了每日次数、活已经干完的委托（不含 skip）。给 UI 标「待领取」。
     done_ids: list[str] = field(default_factory=list)
-    # 中途失败、已经跳过不再重试的委托。不占每日次数，给 UI 标「失败」。
+    # 中途失败、已经跳过不再重试的委托。接取后失败也占一次每日次数，给 UI 标「失败」。
     failed_ids: set[str] = field(default_factory=set)
     # None 表示不过滤，与命令行 --live 默认行为一致。
     allowed_ids: frozenset[str] | None = None
@@ -262,10 +264,15 @@ class SweepState:
         """这条今天做不了（例如背包里没有所需物品），不算占用每日次数。"""
         self.finished_ids.add(recipe.quest_id)
 
-    def fail(self, recipe: CommissionRecipe) -> None:
-        """这条跑到一半失败（找不到小孩、缺按钮、卡住）。不占次数，也不再选中它。"""
+    def fail(self, recipe: CommissionRecipe, accepted: bool = False) -> None:
+        """这条跑到一半失败（找不到小孩、缺按钮、卡住）。
+
+        接取后失败也占一次每日次数（accepted=True），也不再选中它。
+        """
         self.finished_ids.add(recipe.quest_id)
         self.failed_ids.add(recipe.quest_id)
+        if accepted:
+            self.failed_after_accept += 1
 
     def cap_reached(self) -> bool:
-        return self.completed >= config.DAILY_COMMISSION_CAP
+        return self.completed + self.failed_after_accept >= config.DAILY_COMMISSION_CAP

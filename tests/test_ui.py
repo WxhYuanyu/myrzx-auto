@@ -55,6 +55,9 @@ class FakeExecutor(TaskExecutor):
         self.weekly_castle_outcome = StepOutcome(status="done", message="林中古堡已打完。")
         self.crystal_mine_calls = 0
         self.crystal_mine_outcome = StepOutcome(status="done", message="矿坑 7 层打完。")
+        self.challenge_calls: list[str] = []
+        self.challenge_outcome = StepOutcome(status="done", message="挑战赛打完。")
+        self.egg_hatch_calls = 0
         self.pudding_calls = 0
         self.pudding_outcome = StepOutcome(status="done", message="布丁挑战券前 4 行已处理。")
         self.sweep_2_11_3_calls: list[int] = []
@@ -93,6 +96,18 @@ class FakeExecutor(TaskExecutor):
         if self.stop_during == "weekly_crystal_mine" or should_stop():
             return StepOutcome(status="paused", message="已暂停。")
         return self.crystal_mine_outcome
+
+    def run_weekly_challenge(self, city, should_stop):
+        self.challenge_calls.append(city)
+        if self.stop_during == "weekly_challenge" or should_stop():
+            return StepOutcome(status="paused", message="已暂停。")
+        return self.challenge_outcome
+
+    def run_egg_hatch(self, should_stop):
+        self.egg_hatch_calls += 1
+        if self.stop_during == "egg_hatch" or should_stop():
+            return StepOutcome(status="paused", message="已暂停。")
+        return StepOutcome(status="done", message="自助孵蛋结束。")
 
     def run_pudding_ticket(self, should_stop):
         self.pudding_calls += 1
@@ -599,20 +614,16 @@ def _read_launch_text(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def test_launch_scripts_exist_and_point_to_ui():
+def test_launch_script_exists_and_points_to_ui():
+    """只剩 vbs 启动（损坏的「打开界面.bat」已按用户要求删除）。"""
     root = Path(__file__).resolve().parents[1]
     vbs = root / "打开界面.vbs"
-    bat = root / "打开界面.bat"
     assert vbs.is_file()
-    assert bat.is_file()
+    assert not (root / "打开界面.bat").is_file(), "坏的 bat 已经删掉，不该再加回来"
     vbs_text = _read_launch_text(vbs)
-    bat_text = _read_launch_text(bat)
     assert "pythonw.exe" in vbs_text
     assert "main.py --ui" in vbs_text
     assert "CurrentDirectory" in vbs_text or "GetParentFolderName" in vbs_text
-    assert "pythonw.exe" in bat_text
-    assert "main.py --ui" in bat_text
-    assert "%~dp0" in bat_text
 
 
 def test_main_ui_logging_writes_to_data_ui_run_log(tmp_path: Path, monkeypatch):
@@ -722,7 +733,7 @@ def test_sidebar_uses_hand_drawn_icons():
     html = (assets / "index.html").read_text(encoding="utf-8")
     css = (assets / "style.css").read_text(encoding="utf-8")
 
-    nav_icons = ("home", "daily", "weekly", "settings", "logs")
+    nav_icons = ("home", "daily", "weekly", "egg", "settings", "logs")
     for name in nav_icons:
         icon = assets / "icons" / f"nav-{name}.png"
         assert icon.is_file() and icon.stat().st_size > 3000, f"缺少图标 {icon}"
@@ -731,7 +742,7 @@ def test_sidebar_uses_hand_drawn_icons():
     # 每个按钮里的旧 <svg> 都换掉了
     nav_block = html[html.index("<nav>") : html.index("</nav>")]
     assert "<svg" not in nav_block, "侧栏还残留旧 SVG 图标"
-    assert nav_block.count('class="nav-icon"') == 5
+    assert nav_block.count('class="nav-icon"') == 6
 
     assert ".nav-item .nav-icon" in css
     assert "object-fit: contain" in css

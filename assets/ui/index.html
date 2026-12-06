@@ -23,6 +23,9 @@
         <button class="nav-item" data-page="weekly" type="button">
           <img class="nav-icon" src="icons/nav-weekly.png" alt="">周常任务
         </button>
+        <button class="nav-item" data-page="egg" type="button">
+          <img class="nav-icon" src="icons/nav-egg.png" alt="">孵蛋
+        </button>
         <button class="nav-item" data-page="settings" type="button">
           <img class="nav-icon" src="icons/nav-settings.png" alt="">设置
         </button>
@@ -119,6 +122,37 @@
           <div class="pill idle" id="weekly-pill"><span class="dot"></span><span class="label">待机</span></div>
         </div>
         <div class="weekly-grid" id="weekly-grid"></div>
+      </section>
+
+      <section class="page" id="page-egg">
+        <div class="page-head">
+          <div>
+            <h1>孵蛋</h1>
+            <div class="sub">和日常、周常并立，勾选后由一键开始执行</div>
+          </div>
+          <div class="egg-head-actions">
+            <button class="btn primary" id="btn-egg-start" type="button">开始孵蛋</button>
+            <button class="btn ghost" id="btn-egg-stop" type="button" disabled>停止</button>
+            <div class="pill idle" id="egg-pill"><span class="dot"></span><span class="label">待机</span></div>
+          </div>
+        </div>
+        <section class="shop" id="egg-card"></section>
+        <section class="banned-strip">
+          <div class="banned-head">
+            <h2>不会放的蛋</h2>
+          </div>
+          <div class="banned-row">
+            <figure class="egg-card">
+              <img src="eggs/ban-water-white.png" alt="水属性白色滴蛋，禁止装填">
+            </figure>
+            <figure class="egg-card">
+              <img src="eggs/ban-fire-cream.png" alt="火属性奶油滴蛋，禁止装填">
+            </figure>
+            <figure class="egg-card">
+              <img src="eggs/ban-crab.png" alt="水属性红色螃蟹蛋，禁止装填">
+            </figure>
+          </div>
+        </section>
       </section>
 
       <section class="page" id="page-settings">

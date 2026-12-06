@@ -3612,12 +3612,12 @@
     {
       "id": "npc_make_medicine",
       "file": "npc_make_medicine.png",
-      "source": "user-make-medicine-npc.png",
+      "source": "make_medicine_city_189.png",
       "crop": [
-        0,
-        0,
-        82,
-        76
+        10,
+        1240,
+        165,
+        1395
       ],
       "scene": null,
       "role": "click_only",
@@ -3625,22 +3625,13 @@
       "click_target": true,
       "threshold": 0.85,
       "scales": [
-        0.7,
-        0.8,
-        0.85,
-        0.9,
         0.95,
         1.0,
-        1.05,
-        1.1,
-        1.15,
-        1.2,
-        1.3,
-        1.4
+        1.05
       ],
-      "width": 164,
-      "height": 152,
-      "notes": "离开利特利尔协会后，城里左下角的「冒险者 / 年轻的冒险者」（红发、绿围巾）头像，去掉右侧对话气泡和底部名字牌。来自用户提供的裁切（已缩小），估 2.0 倍放大到 164×152，未经 1080×1920 实机截图验证。点头像，不点气泡。scene 留空：利特利尔城内没有对应的 Scene。"
+      "width": 155,
+      "height": 155,
+      "notes": "利特利尔大区城内左下角的「冒险者 / 年轻的冒险者」（红发、绿围巾）头像，只裁脸，去掉右侧对话气泡和底部名字牌。来自 2026-12-06 实机 1080×1920 日常回放（step-0189.png，裁 10,1240,165,1395），已在该帧验证 1.000 @ (87,1317)；旧的特写放大版只有约 0.71，已替换。点头像，不点气泡。scene 留空：利特利尔城内没有对应的 Scene。"
     },
     {
       "id": "commission_collect_repair",
@@ -5922,6 +5913,366 @@
       "width": 120,
       "height": 162,
       "notes": "纳尔本城内左下角「冒险者 / 年轻的冒险者」的头像（红发，戴绿围巾）。只裁脸，不含上方对话气泡、也不含下方名牌。来自 2026-12-04 实机 1080×1920 纳尔本城内截图，已验证 1.000 @ (60,1351)，在王城商店、莉安湖地区图上都不命中。「冒险小队寻求支援」打完三次回城后点这张脸交任务。"
+    },
+    {
+      "id": "association_challenge",
+      "file": "association_challenge.png",
+      "source": "challenge-01-association.png",
+      "crop": [
+        375,
+        1680,
+        570,
+        1880
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "挑战赛",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 195,
+      "height": 200,
+      "notes": "协会室内左下「挑战赛」按钮（盾牌图标加「挑战赛」三个字）。来自 2026-12-05 实机 1080×1920 周常挑战赛截图（challenge-01-association.png），原图直接裁、没缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "challenge_title",
+      "file": "challenge_title.png",
+      "source": "challenge-02-challenge-page.png",
+      "crop": [
+        170,
+        540,
+        940,
+        660
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "驯养师挑战赛",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 770,
+      "height": 120,
+      "notes": "挑战赛页顶部「驯养师挑战赛」标题字，用来判断是不是挑战赛页。来自 2026-12-05 实机 1080×1920 周常挑战赛截图（challenge-02-challenge-page.png），原图直接裁、没缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "challenge_start_match",
+      "file": "challenge_start_match.png",
+      "source": "challenge-02-challenge-page.png",
+      "crop": [
+        370,
+        1190,
+        670,
+        1460
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "开始匹配",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 300,
+      "height": 270,
+      "notes": "挑战赛页中间「开始匹配」按钮（盾牌加字）。来自 2026-12-05 实机 1080×1920 周常挑战赛截图（challenge-02-challenge-page.png），原图直接裁、没缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "challenge_leave",
+      "file": "challenge_leave.png",
+      "source": "challenge-02-challenge-page.png",
+      "crop": [
+        10,
+        1780,
+        220,
+        1880
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "离开",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 210,
+      "height": 100,
+      "notes": "挑战赛页左下「离开」；现成的 association_leave 在这一页只有 0.43，不能共用。来自 2026-12-05 实机 1080×1920 周常挑战赛截图（challenge-02-challenge-page.png），原图直接裁、没缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "city_farm",
+      "file": "city_farm.png",
+      "source": "01-city.png",
+      "crop": [
+        90,
+        1745,
+        255,
+        1815
+      ],
+      "scene": null,
+      "role": "click_target",
+      "label": "农场",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 165,
+      "height": 70,
+      "notes": "城内左下「农场」按钮（木牌+字），点它进牧场。 来自 2026-12-06 实机 1080×1920 培育室截图（01-city.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_nest_empty",
+      "file": "egg_nest_empty.png",
+      "source": "03-nests.png",
+      "crop": [
+        292,
+        595,
+        392,
+        679
+      ],
+      "scene": null,
+      "role": "click_target",
+      "label": "空巢气泡",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 100,
+      "height": 84,
+      "notes": "培育室里「还没放蛋」的草窝上方的白色蛋气泡。一次只找最像的一个，放完一个再找下一个。 来自 2026-12-06 实机 1080×1920 培育室截图（03-nests.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_nest_hatched",
+      "file": "egg_nest_hatched.png",
+      "source": "03-nests.png",
+      "crop": [
+        380,
+        398,
+        648,
+        512
+      ],
+      "scene": null,
+      "role": "click_target",
+      "label": "破蛋壳",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 268,
+      "height": 114,
+      "notes": "培育室里已经孵出来的草窝（窝里是破蛋壳）。看到它就说明这个巢不能放蛋。 来自 2026-12-06 实机 1080×1920 培育室截图（03-nests.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_dispatch",
+      "file": "egg_dispatch.png",
+      "source": "03-nests.png",
+      "crop": [
+        480,
+        1755,
+        640,
+        1845
+      ],
+      "scene": null,
+      "role": "click_target",
+      "label": "派遣",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 160,
+      "height": 90,
+      "notes": "培育室底部「派遣」按钮（草窝里三颗蛋）。点它会弹「自动派遣」确认框。 来自 2026-12-06 实机 1080×1920 培育室截图（03-nests.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_filter_white",
+      "file": "egg_filter_white.png",
+      "source": "07-egg-picker.png",
+      "crop": [
+        521,
+        442,
+        586,
+        503
+      ],
+      "scene": null,
+      "role": "click_target",
+      "label": "白色筛选",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 65,
+      "height": 61,
+      "notes": "选蛋页上方的白色筛选钮（灰框蛋）。和其它颜色是单选。 来自 2026-12-06 实机 1080×1920 培育室截图（07-egg-picker.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_filter_green",
+      "file": "egg_filter_green.png",
+      "source": "07-egg-picker.png",
+      "crop": [
+        599,
+        442,
+        668,
+        503
+      ],
+      "scene": null,
+      "role": "click_target",
+      "label": "绿色筛选",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 69,
+      "height": 61,
+      "notes": "选蛋页上方的绿色筛选钮（绿框蛋）。 来自 2026-12-06 实机 1080×1920 培育室截图（07-egg-picker.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_banned_water_drip",
+      "file": "egg_banned_water_drip.png",
+      "source": "09-filter-green.png",
+      "crop": [
+        330,
+        560,
+        510,
+        700
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "水属性滴状蛋",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 180,
+      "height": 140,
+      "notes": "禁止装填的那颗水属性白色滴状蛋（绿页右上数字 13）。只裁蛋身，不含数字和时间。 来自 2026-12-06 实机 1080×1920 培育室截图（09-filter-green.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_banned_fire_cream",
+      "file": "egg_banned_fire_cream.png",
+      "source": "09-filter-green.png",
+      "crop": [
+        575,
+        560,
+        755,
+        700
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "火属性奶油滴状蛋",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 180,
+      "height": 140,
+      "notes": "禁止装填的那颗火属性奶油色滴状蛋（绿页右上数字 158）。只裁蛋身，不含数字和时间。 来自 2026-12-06 实机 1080×1920 培育室截图（09-filter-green.png），原图直裁未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_dispatch_prompt",
+      "file": "egg_dispatch_prompt.png",
+      "source": "05-dispatch-popup.png",
+      "crop": [
+        410,
+        765,
+        670,
+        845
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "自动派遣提示",
+      "click_target": false,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 260,
+      "height": 80,
+      "notes": "培育室点「派遣」后弹框的标题「自动派遣」四个字，用来确认弹的是派遣确认框。只裁标题，不含下面的「是否派遣…」和「是/否」。来自 2026-12-06 实机 1080×1920 截图（05-dispatch-popup.png），原图直裁、未缩放，已在该图验证 1.000。"
+    },
+    {
+      "id": "egg_banned_water_crab",
+      "file": "egg_banned_water_crab.png",
+      "source": "09-filter-green.png",
+      "crop": [
+        852,
+        592,
+        1002,
+        700
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "水属性螃蟹蛋",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 150,
+      "height": 108,
+      "notes": "禁止装填的第 3 种绿蛋：水属性红螃蟹蛋（绿页右上数字 3）。只裁蛋身，不含数字、水属性图标和时间。来自 2026-12-06 实机 1080×1920 截图（09-filter-green.png），原图直裁未缩放。"
+    },
+    {
+      "id": "egg_nests_farm",
+      "file": "egg_nests_farm.png",
+      "source": "03-nests.png",
+      "crop": [
+        830,
+        1820,
+        990,
+        1910
+      ],
+      "scene": null,
+      "role": "click_target",
+      "label": "农场",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "width": 160,
+      "height": 90,
+      "notes": "培育室（巢位页）右下角「农场」按钮，点它回牧场。来自 2026-12-06 实机 1080×1920 截图（03-nests.png），原图直裁未缩放。"
     }
   ],
   "notes": "旧模板多从 tests/fixtures/screens 的局部裁切图取得；类型1全程在 tests/fixtures/walkthrough；类型2交物品在 tests/fixtures/turn_in；类型3多场战斗在 tests/fixtures/multi_battle。带 scales 的全分辨率模板只扫列出的尺度。喳喳布林入侵按屏幕原文。任何模板都不用于点击「扫荡」。"

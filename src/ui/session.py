@@ -21,6 +21,8 @@ from src.tasks.daily_sweep import SweepState, first_recipe_for_sweep
 from src.ui.catalog import (
     PUDDING_TICKET_TASK_ID,
     SHOP_TASK_ID,
+    EGG_HATCH_TASK_ID,
+    WEEKLY_CHALLENGE,
     WEEKLY_CRYSTAL_MINE,
     WEEKLY_FOREST_CASTLE,
     CatalogItem,
@@ -36,7 +38,13 @@ from src.ui.catalog import (
 )
 from src.ui.game_status import OFFLINE_HINT, GameStatus, probe_emulator_online
 from src.ui import today_status
-from src.ui.preferences import DEFAULT_SWEEP_2_11_3_COUNT, load_preferences, save_preferences
+from src.ui.preferences import (
+    CHALLENGE_CITIES,
+    DEFAULT_CHALLENGE_CITY,
+    DEFAULT_SWEEP_2_11_3_COUNT,
+    load_preferences,
+    save_preferences,
+)
 
 def _shanghai_tz():
     """Windows 的 Python 默认不带时区数据，缺 tzdata 时用固定 UTC+8。"""
@@ -138,6 +146,7 @@ def sweep_outcome_from_live(
     allowed_ids: frozenset[str],
     current_quest_id: str | None,
     failed_sweep_ids: tuple[str, ...] = (),
+    last_step_status: str = "",
 ) -> StepOutcome:
     """把 live 的结束状态翻译成扫城的 StepOutcome。
 
@@ -151,8 +160,10 @@ def sweep_outcome_from_live(
         and current_quest_id
         and current_quest_id in allowed_ids
         and current_quest_id not in finished_ids
+        and last_step_status != "halt_daily_limit"
     ):
-        # 整轮中途停住时卡着的那条，也算失败（还没做过也没跳过）。
+        # 整轮中途停住时卡着的那条，也算失败（还没做过也没跳过）；
+        # 但「接收已达上限」是根本没接上，不算失败。
         failed.add(current_quest_id)
     skipped_ids = tuple(
         qid for qid in finished_ids if qid not in completed_ids and qid not in failed
@@ -222,6 +233,12 @@ class TaskExecutor:
     def run_weekly_crystal_mine(self, should_stop: Callable[[], bool]) -> StepOutcome:
         raise NotImplementedError
 
+    def run_weekly_challenge(self, city: str, should_stop: Callable[[], bool]) -> StepOutcome:
+        raise NotImplementedError
+
+    def run_egg_hatch(self, should_stop: Callable[[], bool]) -> StepOutcome:
+        raise NotImplementedError
+
     def run_pudding_ticket(self, should_stop: Callable[[], bool]) -> StepOutcome:
         raise NotImplementedError
 
@@ -244,6 +261,7 @@ class UiSession:
         self.sweep_2_11_3_count = int(
             prefs.get("sweep_2_11_3_count", DEFAULT_SWEEP_2_11_3_COUNT)
         )
+        self.challenge_city = str(prefs.get("challenge_city", DEFAULT_CHALLENGE_CITY))
         self.run_status = RunStatus.IDLE
         self.task_status: dict[str, TaskStatus] = {
             item.task_id: TaskStatus.TODO for item in all_catalog_items()
@@ -281,6 +299,7 @@ class UiSession:
             self.checked_ids(),
             path=self._preferences_path,
             sweep_2_11_3_count=self.sweep_2_11_3_count,
+            challenge_city=self.challenge_city,
         )
 
     def set_sweep_2_11_3_count(self, count: int) -> dict:
@@ -296,6 +315,21 @@ class UiSession:
             self.checked_ids(),
             path=self._preferences_path,
             sweep_2_11_3_count=value,
+            challenge_city=self.challenge_city,
+        )
+        return self.snapshot()
+
+    def set_challenge_city(self, city: str) -> dict:
+        """设置周常「挑战赛」在哪座城打（五个城之一），并落盘。"""
+        name = str(city or "").strip()
+        if name not in CHALLENGE_CITIES:
+            return self.snapshot()
+        self.challenge_city = name
+        save_preferences(
+            self.checked_ids(),
+            path=self._preferences_path,
+            sweep_2_11_3_count=self.sweep_2_11_3_count,
+            challenge_city=name,
         )
         return self.snapshot()
 
@@ -312,6 +346,7 @@ class UiSession:
             self.checked_ids(),
             path=self._preferences_path,
             sweep_2_11_3_count=self.sweep_2_11_3_count,
+            challenge_city=self.challenge_city,
         )
 
     def checked_ids(self) -> list[str]:
@@ -367,6 +402,8 @@ class UiSession:
             SWEEP_2_11_3_TASK_ID,
             WEEKLY_FOREST_CASTLE,
             WEEKLY_CRYSTAL_MINE,
+            WEEKLY_CHALLENGE,
+            EGG_HATCH_TASK_ID,
         }:
             self.task_status[task_id] = TaskStatus.DONE
         else:
@@ -497,6 +534,53 @@ class UiSession:
         else:
             self.run_sequence()
 
+    def start_egg_hatch(self, *, background: bool = True) -> None:
+        """孵蛋页自己的「开始孵蛋」：只跑自助孵蛋，不扫城、不领奖。"""
+        if self.run_status is RunStatus.RUNNING:
+            return
+        status = self.refresh_game_status()
+        if not status.online:
+            self.add_log(
+                "系统",
+                "待机",
+                status.detail if status.detail else OFFLINE_HINT,
+            )
+            return
+        self._stop.clear()
+        self._error = None
+        self.run_status = RunStatus.RUNNING
+        egg_status = self.task_status.get(EGG_HATCH_TASK_ID)
+        if egg_status in {
+            TaskStatus.FAILED,
+            TaskStatus.SKIPPED,
+            TaskStatus.ABSENT,
+            TaskStatus.PAUSED,
+            TaskStatus.UNAVAILABLE,
+            TaskStatus.RUNNING,
+        }:
+            self.task_status[EGG_HATCH_TASK_ID] = TaskStatus.TODO
+        if background:
+            self._thread = threading.Thread(
+                target=self.run_egg_hatch_only, name="myrzx-ui-egg-hatch", daemon=True
+            )
+            self._thread.start()
+        else:
+            self.run_egg_hatch_only()
+
+    def run_egg_hatch_only(self) -> None:
+        """线程目标：只跑自助孵蛋这一项。"""
+        try:
+            item = catalog_by_id()[EGG_HATCH_TASK_ID]
+            self._run_one(EGG_HATCH_TASK_ID, item.name, "egg_hatch")
+        except Exception as exc:  # noqa: BLE001 - 窗口线程里不能把异常吞没成崩溃
+            self._error = str(exc)
+            self.add_log("系统", "失败", f"运行出错：{exc}")
+            self.run_status = RunStatus.IDLE
+        finally:
+            self.current_task_id = None
+            if self.run_status is RunStatus.RUNNING:
+                self.run_status = RunStatus.IDLE
+
     def run_sequence(self) -> None:
         """购买商品 → 已勾选委托扫城 → 有待领取则一起领奖。周常未接入只提示。"""
         try:
@@ -520,12 +604,23 @@ class UiSession:
             if weekly.task_id not in self.checked:
                 continue
             if weekly.implemented:
-                kind = "weekly_crystal_mine" if weekly.task_id == WEEKLY_CRYSTAL_MINE else "weekly_castle"
+                if weekly.task_id == WEEKLY_CHALLENGE:
+                    kind = "weekly_challenge"
+                elif weekly.task_id == WEEKLY_CRYSTAL_MINE:
+                    kind = "weekly_crystal_mine"
+                elif weekly.task_id == WEEKLY_FOREST_CASTLE:
+                    kind = "weekly_castle"
+                else:
+                    kind = "weekly_castle"
                 if not self._run_one(weekly.task_id, weekly.name, kind):
                     return
                 continue
             self.add_log(weekly.name, "尚未接入", WEEKLY_NOT_READY)
             self.task_status[weekly.task_id] = TaskStatus.UNAVAILABLE
+
+        if self.should_stop():
+            self._finish_paused()
+            return
 
         if self.should_stop():
             self._finish_paused()
@@ -595,6 +690,10 @@ class UiSession:
             outcome = executor.run_weekly_castle(self.should_stop)
         elif kind == "weekly_crystal_mine":
             outcome = executor.run_weekly_crystal_mine(self.should_stop)
+        elif kind == "weekly_challenge":
+            outcome = executor.run_weekly_challenge(self.challenge_city, self.should_stop)
+        elif kind == "egg_hatch":
+            outcome = executor.run_egg_hatch(self.should_stop)
         else:
             raise ValueError(f"未知步骤：{kind}")
         return self._apply_outcome(task_id, name, outcome, shop=True)
@@ -785,11 +884,14 @@ class UiSession:
             "commission_done": done,
             "commission_cap": cap,
             "shop": item_payload(shop),
+            "egg_hatch": item_payload(catalog_by_id()[EGG_HATCH_TASK_ID]),
             "pudding": item_payload(pudding),
             "sweep_2_11_3": dict(
                 item_payload(sweep_task), count=self.sweep_2_11_3_count
             ),
             "sweep_2_11_3_count": self.sweep_2_11_3_count,
+            "challenge_city": self.challenge_city,
+            "challenge_cities": list(CHALLENGE_CITIES),
             "groups": groups,
             "weeklies": [item_payload(item) for item in weekly_items()],
             "logs": [entry.to_dict() for entry in self.logs],
@@ -905,7 +1007,39 @@ class LiveTaskExecutor(TaskExecutor):
             allowed_ids=allowed_ids,
             current_quest_id=getattr(task.recipe, "quest_id", None),
             failed_sweep_ids=tuple(task.sweep.failed_ids),
+            last_step_status=getattr(result.last, "status", "") or "",
         )
+
+    def run_egg_hatch(self, should_stop: Callable[[], bool]) -> StepOutcome:
+        from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
+        from src.live import run_live
+        from src.tasks.egg_hatch import EggHatchTask
+        from src.vision.rapid_ocr import RapidOcrProvider
+
+        try:
+            device = connect_adb()
+        except AdbError as exc:
+            return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
+        task = EggHatchTask(ocr=RapidOcrProvider())
+        recorder = ReplayRecorder(
+            directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
+            enabled=bool(config.REPLAY_RECORD_ENABLED),
+        )
+        result = run_live(
+            task,
+            AdbFrameSource(device).grab,
+            AdbClicker(device),
+            should_stop=should_stop,
+            replay_recorder=recorder,
+            timeout_sec=1800,
+        )
+        if result.status == "done":
+            shutil.rmtree(recorder.directory, ignore_errors=True)
+        if result.status == "paused":
+            return StepOutcome(status="paused", message=result.message)
+        if result.status == "done":
+            return StepOutcome(status="done", message=result.message)
+        return StepOutcome(status="failed", message=result.message)
 
     def run_sweep_2_11_3(self, count: int, should_stop: Callable[[], bool]) -> StepOutcome:
         from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
@@ -980,6 +1114,37 @@ class LiveTaskExecutor(TaskExecutor):
         except AdbError as exc:
             return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
         task = WeeklyCrystalMineTask(ocr=RapidOcrProvider())
+        recorder = ReplayRecorder(
+            directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
+            enabled=bool(config.REPLAY_RECORD_ENABLED),
+        )
+        result = run_live(
+            task,
+            AdbFrameSource(device).grab,
+            AdbClicker(device),
+            should_stop=should_stop,
+            replay_recorder=recorder,
+            timeout_sec=3600,
+        )
+        if result.status == "done":
+            shutil.rmtree(recorder.directory, ignore_errors=True)
+        if result.status == "paused":
+            return StepOutcome(status="paused", message=result.message)
+        if result.status == "done":
+            return StepOutcome(status="done", message=result.message)
+        return StepOutcome(status="failed", message=result.message)
+
+    def run_weekly_challenge(self, city: str, should_stop: Callable[[], bool]) -> StepOutcome:
+        from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
+        from src.live import run_live
+        from src.tasks.weekly_challenge import WeeklyChallengeTask, city_by_name
+        from src.vision.rapid_ocr import RapidOcrProvider
+
+        try:
+            device = connect_adb()
+        except AdbError as exc:
+            return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
+        task = WeeklyChallengeTask(ocr=RapidOcrProvider(), city=city_by_name(city))
         recorder = ReplayRecorder(
             directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
             enabled=bool(config.REPLAY_RECORD_ENABLED),

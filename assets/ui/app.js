@@ -61,6 +61,14 @@
         status: "todo",
         status_label: "待执行",
       },
+      egg_hatch: {
+        id: "egg_hatch",
+        name: "自助孵蛋",
+        place: "任意一座城的农场 · 培育室",
+        checked: true,
+        status: "todo",
+        status_label: "待执行",
+      },
       groups: [],
       weeklies: [],
       logs: [],
@@ -189,19 +197,45 @@
     qs("#daily-scroll").innerHTML = parts.join("");
   }
 
+  function challengeCitySelect(data, item, disabled) {
+    if (item.id !== "weekly_challenge") return "";
+    const current = data.challenge_city || "王城莉莉托斯";
+    const cities = data.challenge_cities || [];
+    const options = cities
+      .map((name) => `<option value="${escapeHtml(name)}"${name === current ? " selected" : ""}>${escapeHtml(name)}</option>`)
+      .join("");
+    return `<label class="challenge-city">挑战赛城${
+      `<select id="challenge-city-select"${disabled ? " disabled" : ""}>${options}</select>`
+    }</label>`;
+  }
+
   function renderWeekly(data) {
+    // 每 500ms 的轮询会整块重画 #weekly-grid，会把正在展开的城下拉框换掉：
+    // 玩家正在选城时这一轮先不重画，选完（change）再照原样刷新。
+    if (document.activeElement && document.activeElement.id === "challenge-city-select") {
+      return;
+    }
     const pill = qs("#weekly-pill");
     pill.className = pillClass(data.run_status);
     pill.querySelector(".label").textContent = data.run_status_label;
+    const disabled = data.run_status === "running";
     const cards = (data.weeklies || []).map((item) => {
+      const extra = challengeCitySelect(data, item, disabled);
       return `<div class="weekly-card">
         <div class="top"><h3>${escapeHtml(item.name)}</h3>${checkButton(item)}</div>
         <p>每周可独立启用。现在没有难度、次数或队伍设置。</p>
-        <div class="bottom">${statusBadge(item)}</div>
+        ${extra}<div class="bottom">${statusBadge(item)}</div>
       </div>`;
     });
     cards.push(`<div class="placeholder wide">后续周常任务会加在这里</div>`);
     qs("#weekly-grid").innerHTML = cards.join("");
+    const select = qs("#challenge-city-select");
+    if (select && !disabled) {
+      select.addEventListener("change", async () => {
+        const data2 = await call("set_challenge_city", select.value);
+        if (data2) render(data2);
+      });
+    }
   }
 
   function renderHome(data) {
@@ -386,11 +420,46 @@
     refreshCleanup();
   }
 
+  function renderEgg(data) {
+    const item = data.egg_hatch;
+    if (!item) return;
+    const pill = qs("#egg-pill");
+    if (pill) {
+      pill.className = pillClass(data.run_status);
+      pill.querySelector(".label").textContent = data.run_status_label;
+    }
+    const lines = [
+      "在任意城点「农场」→「培育室」",
+      "先点一次「派遣」（弹框点「是」）",
+      "点空巢放蛋：先白色（只看第一张卡），白色没了用绿色（跳过 3 种禁用蛋），满屏往右划",
+      "没空巢或白绿都用完后点「农场」回牧场、「出门」回城。不点「装填」「收取」「抽蛋」。",
+    ];
+    const mark = (text) => escapeHtml(text).replace(/「([^」]+)」/g, "「<b>$1</b>」");
+    const flow = lines.map((line) => `<div>${mark(line)}</div>`).join("");
+    const dots =
+      `<div class="order-dots" aria-hidden="true">` +
+      `<span class="filter-chip white"></span><span class="order-arrow">→</span>` +
+      `<span class="filter-chip green"></span>` +
+      `<span class="order-caption">放蛋顺序：先白后绿</span></div>`;
+    qs("#egg-card").innerHTML =
+      `<div class="row"><div class="meta"><div class="name">${escapeHtml(item.name)}</div><div class="place">${escapeHtml(item.place || "")}</div></div>${statusBadge(item)}</div>` +
+      `<div class="goods"><div class="goods-flow">${flow}</div>${dots}</div>`;
+    const eggStart = qs("#btn-egg-start");
+    const eggStop = qs("#btn-egg-stop");
+    const running = data.run_status === "running";
+    eggStart.disabled = running;
+    eggStart.classList.toggle("is-running", running);
+    eggStart.textContent = running ? "运行中…" : "开始孵蛋";
+    eggStop.disabled = !running;
+    eggStop.classList.toggle("enabled", running);
+  }
+
   function render(data) {
     state.data = data;
     renderHome(data);
     renderDaily(data);
     renderWeekly(data);
+    renderEgg(data);
     renderLogs(data);
     updateCleanupButton();
   }
@@ -427,6 +496,14 @@
       else refresh();
     });
     qs("#btn-pause").addEventListener("click", async () => {
+      const next = await call("pause");
+      if (next) render(next);
+    });
+    qs("#btn-egg-start").addEventListener("click", async () => {
+      const next = await call("start_egg_hatch");
+      if (next) render(next);
+    });
+    qs("#btn-egg-stop").addEventListener("click", async () => {
       const next = await call("pause");
       if (next) render(next);
     });

@@ -17,6 +17,8 @@ PUDDING_TICKET_TASK_ID = "pudding_ticket"
 SWEEP_2_11_3_TASK_ID = "sweep_2_11_3"
 WEEKLY_CRYSTAL_MINE = "weekly_crystal_mine"
 WEEKLY_FOREST_CASTLE = "weekly_forest_castle"
+WEEKLY_CHALLENGE = "weekly_challenge"
+EGG_HATCH_TASK_ID = "egg_hatch"
 
 SHOP_GOODS: tuple[str, ...] = tuple(item.name for item in SHOP_ITEMS)
 
@@ -94,6 +96,22 @@ def pudding_item() -> CatalogItem:
     )
 
 
+def egg_hatch_item() -> CatalogItem:
+    return CatalogItem(
+        task_id=EGG_HATCH_TASK_ID,
+        name="自助孵蛋",
+        kind="egg_hatch",
+        place="任意一座城的农场 · 培育室",
+        implemented=True,
+        note=(
+            "在任意城点「农场」→「培育室」；先点一次「派遣」（弹框点「是」）。"
+            "点空巢放蛋：先白色（只看第一张卡），白色没了用绿色（跳过 3 种禁用蛋），满屏往右划；"
+            "没空巢或白绿都用完后点「农场」回牧场、「出门」回城。"
+            "不点「装填」「收取」「抽蛋」「扫荡」「兑换」「战阵」。"
+        ),
+    )
+
+
 def sweep_2_11_3_item() -> CatalogItem:
     return CatalogItem(
         task_id=SWEEP_2_11_3_TASK_ID,
@@ -129,6 +147,18 @@ def weekly_items() -> tuple[CatalogItem, ...]:
                 "不点「打造」「兑换」「战阵」「扫荡」。"
             ),
         ),
+        CatalogItem(
+            task_id=WEEKLY_CHALLENGE,
+            name="挑战赛",
+            kind="weekly",
+            implemented=True,
+            note=(
+                "去所选城的协会→点左下「挑战赛」→读「剩余 N/8」→点「开始匹配」打完一轮，"
+                "自动战斗，结算点「触摸继续」；剩余为 0 就点「离开」并退出协会。"
+                "可选城：王城莉莉托斯 / 莉安湖 / 北赛拉姆 / 南赛拉姆 / 浪人岬。"
+                "不点「徽章兑换」「战阵登记」「排行榜」「?」「扫荡」「兑换」「战阵」。"
+            ),
+        ),
     )
 
 
@@ -158,7 +188,12 @@ def commission_groups() -> list[tuple[str, tuple[CatalogItem, ...]]]:
 
 def all_catalog_items() -> tuple[CatalogItem, ...]:
     commissions = tuple(commission_item(recipe) for recipe in runnable_commissions())
-    return (shop_item(), pudding_item(), sweep_2_11_3_item()) + commissions + weekly_items()
+    return (
+        shop_item(),
+        pudding_item(),
+        sweep_2_11_3_item(),
+        egg_hatch_item(),
+    ) + commissions + weekly_items()
 
 
 def default_checked_ids() -> list[str]:

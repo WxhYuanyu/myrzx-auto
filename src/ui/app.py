@@ -27,6 +27,9 @@ class UiApi:
     def set_sweep_2_11_3_count(self, count: int) -> dict:
         return self.session.set_sweep_2_11_3_count(count)
 
+    def set_challenge_city(self, city: str) -> dict:
+        return self.session.set_challenge_city(str(city))
+
     def set_all_commissions_checked(self, checked: bool) -> dict:
         self.session.set_all_commissions_checked(bool(checked))
         return self.session.snapshot()
@@ -34,6 +37,11 @@ class UiApi:
     def start(self) -> dict:
         # 后台线程跑，避免冻结窗口。
         self.session.start(background=True)
+        return self.session.snapshot()
+
+    def start_egg_hatch(self) -> dict:
+        # 孵蛋页自己的开关：只跑自助孵蛋，不跑领奖。
+        self.session.start_egg_hatch(background=True)
         return self.session.snapshot()
 
     def pause(self) -> dict:

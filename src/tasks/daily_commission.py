@@ -208,7 +208,9 @@ class DailyCommissionTask(TaskBase):
         """记一条失败并换下一条。返回 False 表示三档都看完、该收尾了。"""
         sweep = self.sweep
         failed_name = self.recipe.name
-        sweep.fail(self.recipe)
+        # 接收成功后阶段已经离开 ACCEPT：这种失败在游戏里也算用掉一次。
+        accepted = self.phase is not Phase.ACCEPT
+        sweep.fail(self.recipe, accepted=accepted)
         self._reset_quest_state()
         self.log.info("扫城：『%s』失败，记为失败并跳过。", failed_name)
         if sweep.cap_reached():

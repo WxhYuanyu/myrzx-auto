@@ -8,6 +8,9 @@ from pathlib import Path
 from src.ui.catalog import catalog_by_id, default_checked_ids
 
 DEFAULT_SWEEP_2_11_3_COUNT = 10
+# 周常「挑战赛」在哪座城打：默认王城莉莉托斯。
+DEFAULT_CHALLENGE_CITY = "王城莉莉托斯"
+CHALLENGE_CITIES = ("王城莉莉托斯", "莉安湖", "北赛拉姆", "南赛拉姆", "浪人岬")
 
 ROOT = Path(__file__).resolve().parents[2]
 PREFERENCES_DIR = ROOT / "data"
@@ -28,6 +31,7 @@ def default_preferences() -> dict:
         "checked": default_checked_ids(),
         "known_ids": list(catalog_by_id()),
         "sweep_2_11_3_count": DEFAULT_SWEEP_2_11_3_COUNT,
+        "challenge_city": DEFAULT_CHALLENGE_CITY,
     }
 
 
@@ -54,22 +58,36 @@ def load_preferences(path: Path | None = None) -> dict:
         "checked": checked,
         "known_ids": list(known),
         "sweep_2_11_3_count": _clean_count(raw.get("sweep_2_11_3_count")),
+        "challenge_city": _clean_city(raw.get("challenge_city")),
     }
 
 
+def _clean_city(value) -> str:
+    """挑战赛的城必须是那五个之一，其它一律回退默认城。"""
+    text = str(value or "").strip()
+    return text if text in CHALLENGE_CITIES else DEFAULT_CHALLENGE_CITY
+
+
 def save_preferences(
-    checked: list[str], path: Path | None = None, sweep_2_11_3_count: int | None = None
+    checked: list[str],
+    path: Path | None = None,
+    sweep_2_11_3_count: int | None = None,
+    challenge_city: str | None = None,
 ) -> Path:
     target = path or PREFERENCES_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
     known = list(catalog_by_id())
+    old = load_preferences(path)
     if sweep_2_11_3_count is None:
         # 老调用只传 checked：沿用文件里已经存过的次数，别把它冲掉。
-        sweep_2_11_3_count = load_preferences(path)["sweep_2_11_3_count"]
+        sweep_2_11_3_count = old["sweep_2_11_3_count"]
+    if challenge_city is None:
+        challenge_city = old.get("challenge_city", DEFAULT_CHALLENGE_CITY)
     payload = {
         "checked": [task_id for task_id in checked if task_id in catalog_by_id()],
         "known_ids": known,
         "sweep_2_11_3_count": _clean_count(sweep_2_11_3_count),
+        "challenge_city": _clean_city(challenge_city),
     }
     target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target

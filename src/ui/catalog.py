@@ -19,6 +19,8 @@ WEEKLY_CRYSTAL_MINE = "weekly_crystal_mine"
 WEEKLY_FOREST_CASTLE = "weekly_forest_castle"
 WEEKLY_CHALLENGE = "weekly_challenge"
 EGG_HATCH_TASK_ID = "egg_hatch"
+EVENT_DOUBLE_MINE = "event_double_mine"
+EVENT_DOUBLE_SLIME = "event_double_slime"
 
 SHOP_GOODS: tuple[str, ...] = tuple(item.name for item in SHOP_ITEMS)
 
@@ -96,6 +98,23 @@ def pudding_item() -> CatalogItem:
     )
 
 
+def challenge_item() -> CatalogItem:
+    """日常挑战赛：内部 id 仍叫 weekly_challenge，用户已有的勾选和选城不会丢。"""
+    return CatalogItem(
+        task_id=WEEKLY_CHALLENGE,
+        name="挑战赛",
+        kind="daily",
+        place="所选城的协会（城可在本项里选）",
+        implemented=True,
+        note=(
+            "去所选城的协会→点左下「挑战赛」→点「开始匹配」打一轮，自动战斗，结算点「触摸继续」；"
+            "连点 3 次「开始匹配」都进不去就点「离开」并退出协会。"
+            "可选城：王城莉莉托斯 / 莉安湖 / 北赛拉姆 / 南赛拉姆 / 浪人岬。"
+            "不点「徽章兑换」「战阵登记」「排行榜」「?」「扫荡」「兑换」「战阵」。"
+        ),
+    )
+
+
 def egg_hatch_item() -> CatalogItem:
     return CatalogItem(
         task_id=EGG_HATCH_TASK_ID,
@@ -147,16 +166,32 @@ def weekly_items() -> tuple[CatalogItem, ...]:
                 "不点「打造」「兑换」「战阵」「扫荡」。"
             ),
         ),
+    )
+
+
+def event_items() -> tuple[CatalogItem, ...]:
+    """活动：和日常、周常并列的一类，限时/常驻活动放这里。"""
+    return (
         CatalogItem(
-            task_id=WEEKLY_CHALLENGE,
-            name="挑战赛",
-            kind="weekly",
+            task_id=EVENT_DOUBLE_MINE,
+            name="双倍矿洞",
+            kind="event",
             implemented=True,
             note=(
-                "去所选城的协会→点左下「挑战赛」→读「剩余 N/8」→点「开始匹配」打完一轮，"
-                "自动战斗，结算点「触摸继续」；剩余为 0 就点「离开」并退出协会。"
-                "可选城：王城莉莉托斯 / 莉安湖 / 北赛拉姆 / 南赛拉姆 / 浪人岬。"
-                "不点「徽章兑换」「战阵登记」「排行榜」「?」「扫荡」「兑换」「战阵」。"
+                "回莉莉托斯地区，点底部「矿洞」进洞；划到第 10 层，"
+                "按蓝、绿、黄、红的顺序点矿并「开采」，红打完再回到蓝，一直循环。"
+                "不点「扫荡」「兑换」「战阵」「购买」。"
+            ),
+        ),
+        CatalogItem(
+            task_id=EVENT_DOUBLE_SLIME,
+            name="双倍粘液",
+            kind="event",
+            implemented=True,
+            note=(
+                "回北赛拉姆地区，点 3-B 进选关页；点双倍关再点「进入」，自动战斗，"
+                "胜利/领奖点一下继续，反复刷。连续 2 次进不去就停。"
+                "不点「战阵」「扫荡」「兑换」「购买」。"
             ),
         ),
     )
@@ -191,14 +226,15 @@ def all_catalog_items() -> tuple[CatalogItem, ...]:
     return (
         shop_item(),
         pudding_item(),
+        challenge_item(),
         sweep_2_11_3_item(),
         egg_hatch_item(),
-    ) + commissions + weekly_items()
+    ) + commissions + weekly_items() + event_items()
 
 
 def default_checked_ids() -> list[str]:
-    """默认勾选已可跑的日常（含购买商品）和两个周常。"""
-    return [item.task_id for item in all_catalog_items()]
+    """默认勾选已可跑的日常（含购买商品）和两个周常；新装不默认勾「自助孵蛋」。"""
+    return [item.task_id for item in all_catalog_items() if item.task_id != EGG_HATCH_TASK_ID]
 
 
 def catalog_by_id() -> dict[str, CatalogItem]:

@@ -735,6 +735,23 @@ nav { display: flex; flex-direction: column; gap: 7px; }
   scrollbar-width: thin;
   scrollbar-color: #c9b48c #f2e6cc;
 }
+.shop .challenge-city {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  color: var(--ink, #4a3a22);
+}
+.shop .challenge-city select {
+  padding: 3px 6px;
+  border: 1.5px solid var(--outline);
+  border-radius: 8px;
+  background: #fffdf5;
+  font: inherit;
+}
+.shop .challenge-city select:disabled { opacity: 0.6; }
+.shop .challenge-hint { color: var(--muted); font-size: 12.5px; margin-left: 8px; }
+
 #page-egg .egg-head-actions {
   display: flex;
   align-items: center;

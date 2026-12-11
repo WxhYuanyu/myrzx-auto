@@ -167,16 +167,28 @@ class AdbFrameSource:
         self._local = Path(tempfile.gettempdir()) / "myrzx_screencap.png"
 
     def grab(self) -> np.ndarray:
+        started = time.monotonic()
         self.device.run(["shell", "screencap", "-p", self.remote])
+        captured = time.monotonic()
         if self._local.exists():
             try:
                 self._local.unlink()
             except OSError:
                 pass
         self.device.run(["pull", self.remote, str(self._local)])
+        pulled = time.monotonic()
         if not self._local.is_file() or self._local.stat().st_size < 100:
             raise AdbError("adb 截图失败：本地文件为空。")
-        return load_bgr(self._local)
+        image = load_bgr(self._local)
+        decoded = time.monotonic()
+        logger.info(
+            "截图耗时 %.2f 秒（screencap %.2f / pull %.2f / 解码 %.2f）",
+            decoded - started,
+            captured - started,
+            pulled - captured,
+            decoded - pulled,
+        )
+        return image
 
 
 class AdbClicker:

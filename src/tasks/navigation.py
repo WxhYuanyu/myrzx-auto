@@ -870,8 +870,13 @@ def step(task: Any, image: np.ndarray, clf: Any) -> StepResult | None:
     heading = read_heading(task, image)
     # 城里出现「协会 / 大地图 / 探险」就不是大地图。浪人岬城内招牌
     # 可能被判成 WORLD_MAP，不能因此又去滑大地图、再点一次「浪人岬」。
-    on_world = _on_continent(heading, clf) and not in_city(task, image)
+    in_town = in_city(task, image)
+    on_world = _on_continent(heading, clf) and not in_town
     sight = recognize_region(task, image)
+    if in_town and sight is not None and sight.clue == "place":
+        # 城里招牌上的地名（南赛拉姆城门写着「南赛拉姆」）不是大地图线索，
+        # 否则会以为人在地区图上，去划图找目标城。
+        sight = None
     if sight is not None or on_world:
         task.saw_continent = True
     # 已经进了目标城或目标地区时，不要再把城内招牌 / 地区里的「浪人岬」

@@ -44,6 +44,11 @@ class UiApi:
         self.session.start_egg_hatch(background=True)
         return self.session.snapshot()
 
+    def start_event(self) -> dict:
+        # 活动页自己的开关：只跑已勾选的活动，不跑扫城和领奖。
+        self.session.start_event(background=True)
+        return self.session.snapshot()
+
     def pause(self) -> dict:
         self.session.pause()
         return self.session.snapshot()

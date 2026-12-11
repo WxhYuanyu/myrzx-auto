@@ -8,7 +8,7 @@ from pathlib import Path
 from src.ui.catalog import catalog_by_id, default_checked_ids
 
 DEFAULT_SWEEP_2_11_3_COUNT = 10
-# 周常「挑战赛」在哪座城打：默认王城莉莉托斯。
+# 日常「挑战赛」在哪座城打：默认王城莉莉托斯。
 DEFAULT_CHALLENGE_CITY = "王城莉莉托斯"
 CHALLENGE_CITIES = ("王城莉莉托斯", "莉安湖", "北赛拉姆", "南赛拉姆", "浪人岬")
 

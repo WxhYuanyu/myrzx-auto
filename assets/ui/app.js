@@ -137,6 +137,27 @@
       `<div class="goods">北赛拉姆 3-B → 兑换 → 前 4 行各兑一次</div>`;
   }
 
+  function renderChallenge(data) {
+    const item = data.challenge;
+    if (!item) return;
+    // 每 500ms 的轮询会重画这张卡，会把正在展开的城下拉框换掉：选城时先不重画。
+    if (document.activeElement && document.activeElement.id === "challenge-city-select") {
+      return;
+    }
+    const disabled = data.run_status === "running";
+    qs("#challenge-card").innerHTML =
+      `<div class="row">${checkButton(item)}<div class="meta"><div class="name">${escapeHtml(item.name)}</div><div class="place">${escapeHtml(item.place || "")}</div></div>${statusBadge(item)}</div>` +
+      `<div class="goods">${challengeCitySelect(data, item, disabled)}` +
+      `<span class="challenge-hint">协会 → 挑战赛 → 开始匹配；剩余 0 就离开</span></div>`;
+    const select = qs("#challenge-city-select");
+    if (select && !disabled) {
+      select.addEventListener("change", async () => {
+        const next = await call("set_challenge_city", select.value);
+        if (next) render(next);
+      });
+    }
+  }
+
   function renderSweep(sweep) {
     if (!sweep) return;
     const disabled = state.data && state.data.run_status === "running";
@@ -182,6 +203,7 @@
       `委托进度 ${data.commission_done}/${data.commission_cap} · 绿色已完成表示已经领到奖励`;
     renderShop(data.shop);
     renderPudding(data.pudding);
+    renderChallenge(data);
     renderSweep(data.sweep_2_11_3);
     renderCommissionToggle(data.groups);
     const parts = (data.groups || []).map((group) => {
@@ -209,33 +231,45 @@
     }</label>`;
   }
 
-  function renderWeekly(data) {
-    // 每 500ms 的轮询会整块重画 #weekly-grid，会把正在展开的城下拉框换掉：
-    // 玩家正在选城时这一轮先不重画，选完（change）再照原样刷新。
-    if (document.activeElement && document.activeElement.id === "challenge-city-select") {
-      return;
+  function renderEvent(data) {
+    const pill = qs("#event-pill");
+    if (pill) {
+      pill.className = pillClass(data.run_status);
+      pill.querySelector(".label").textContent = data.run_status_label;
     }
+    const cards = (data.events || []).map((item) => {
+      return `<div class="weekly-card">
+        <div class="top"><h3>${escapeHtml(item.name)}</h3>${checkButton(item, item.implemented === false)}</div>
+        <p>${escapeHtml(item.note || "")}</p>
+        <div class="bottom">${statusBadge(item)}</div>
+      </div>`;
+    });
+    if (!cards.length) cards.push(`<div class="placeholder wide">还没有已接入的活动</div>`);
+    qs("#event-grid").innerHTML = cards.join("");
+    const eventStart = qs("#btn-event-start");
+    const eventStop = qs("#btn-event-stop");
+    const running = data.run_status === "running";
+    eventStart.disabled = running;
+    eventStart.classList.toggle("is-running", running);
+    eventStart.textContent = running ? "运行中…" : "开始活动";
+    eventStop.disabled = !running;
+    eventStop.classList.toggle("enabled", running);
+  }
+
+  function renderWeekly(data) {
     const pill = qs("#weekly-pill");
     pill.className = pillClass(data.run_status);
     pill.querySelector(".label").textContent = data.run_status_label;
     const disabled = data.run_status === "running";
     const cards = (data.weeklies || []).map((item) => {
-      const extra = challengeCitySelect(data, item, disabled);
       return `<div class="weekly-card">
         <div class="top"><h3>${escapeHtml(item.name)}</h3>${checkButton(item)}</div>
         <p>每周可独立启用。现在没有难度、次数或队伍设置。</p>
-        ${extra}<div class="bottom">${statusBadge(item)}</div>
+        <div class="bottom">${statusBadge(item)}</div>
       </div>`;
     });
     cards.push(`<div class="placeholder wide">后续周常任务会加在这里</div>`);
     qs("#weekly-grid").innerHTML = cards.join("");
-    const select = qs("#challenge-city-select");
-    if (select && !disabled) {
-      select.addEventListener("change", async () => {
-        const data2 = await call("set_challenge_city", select.value);
-        if (data2) render(data2);
-      });
-    }
   }
 
   function renderHome(data) {
@@ -442,7 +476,7 @@
       `<span class="filter-chip green"></span>` +
       `<span class="order-caption">放蛋顺序：先白后绿</span></div>`;
     qs("#egg-card").innerHTML =
-      `<div class="row"><div class="meta"><div class="name">${escapeHtml(item.name)}</div><div class="place">${escapeHtml(item.place || "")}</div></div>${statusBadge(item)}</div>` +
+      `<div class="row">${checkButton(item)}<div class="meta"><div class="name">${escapeHtml(item.name)}</div><div class="place">${escapeHtml(item.place || "")}</div></div>${statusBadge(item)}</div>` +
       `<div class="goods"><div class="goods-flow">${flow}</div>${dots}</div>`;
     const eggStart = qs("#btn-egg-start");
     const eggStop = qs("#btn-egg-stop");
@@ -459,6 +493,7 @@
     renderHome(data);
     renderDaily(data);
     renderWeekly(data);
+    renderEvent(data);
     renderEgg(data);
     renderLogs(data);
     updateCleanupButton();
@@ -496,6 +531,14 @@
       else refresh();
     });
     qs("#btn-pause").addEventListener("click", async () => {
+      const next = await call("pause");
+      if (next) render(next);
+    });
+    qs("#btn-event-start").addEventListener("click", async () => {
+      const next = await call("start_event");
+      if (next) render(next);
+    });
+    qs("#btn-event-stop").addEventListener("click", async () => {
       const next = await call("pause");
       if (next) render(next);
     });

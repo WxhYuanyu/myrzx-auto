@@ -332,13 +332,29 @@ class DailyCommissionTask(TaskBase):
             if self._is_closing_dialog():
                 # 本条自己的收尾对话：跳过之后就该「待领取」，不再等已经消失的脸。
                 self.closing_skip_done = True
-            return verbs.skip_story(
+            skipped = verbs.skip_story(
                 self,
                 image_bgr,
                 classification,
                 "点击右上角「跳过剧情」。不要点对话框里的其他地方，也不要点「触摸继续」。",
                 ocr_fallback=True,
             )
+            if skipped.status == "halt_missing":
+                # 对话框刚弹出来，「跳过剧情」还在淡入：这一帧没读到不算失败，等下一帧。
+                message = (
+                    "已认出对话框，右上「跳过剧情」还没出来，等下一帧再找，不点别的。"
+                )
+                return StepResult(
+                    scene=classification.scene,
+                    reason=classification.reason,
+                    matches=list(classification.matches),
+                    action=PlannedAction(
+                        kind="wait", label="等待跳过剧情", message=message
+                    ),
+                    status="skip_unknown",
+                    message=message,
+                )
+            return skipped
         if (
             self.closing_skip_done
             and scene

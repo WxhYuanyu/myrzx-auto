@@ -1088,6 +1088,7 @@ def step_talk_on_stage(task, image, clf):
     match = task._require(image, npc)
     if match is not None:
         task.step_armed = True
+        task._talk_prev_sig = None
         return task._click_result(
             clf.scene,
             clf,
@@ -1095,6 +1096,19 @@ def step_talk_on_stage(task, image, clf):
             match,
             f"在 {where} 点击任务 NPC 的脸，不要点气泡，也不要点「进入」或「扫荡」。",
         )
+    # 刚点进关卡页时 NPC 有一次性的缩放，先等画面稳定再认脸，别一帧认不到就判失败。
+    current = navigation._map_signature(image)
+    previous = getattr(task, "_talk_prev_sig", None)
+    if previous is None or current is None or navigation._map_moved(previous, current):
+        task._talk_prev_sig = current
+        return _wait(
+            task,
+            clf,
+            clf.scene,
+            "等画面稳定",
+            "刚进关卡页 NPC 还在缩放，等画面稳定再认脸。",
+        )
+    task._talk_prev_sig = None
     return _halt(
         task,
         clf,
@@ -1940,6 +1954,9 @@ _SEVEN_5_BASIC_IDS = ("stage_node_basic", "stage_2_20_basic")
 _SEVEN_5_SWIPE_CAP = 10
 # 5-A7 只读编号文字：点击点定在编号中心正上方这么多像素（星星底座）。
 _STAGE_ID_STAR_LIFT = 80
+# 5-A7 只在地区图中段这一块里认字（1200 高），不整屏 OCR。
+_STAGE_PATCH_TOP = 420
+_STAGE_PATCH_BOTTOM = 1500
 # 编号文字的匹配分散到多低都当有效，太低才是误读。
 _STAGE_ID_TEXT_MIN_SCORE = 0.5
 
@@ -2668,11 +2685,34 @@ def _pick_stage_by_id_only(task, image, target, *, star_lift: int | None = None)
     ocr = getattr(task, "ocr", None)
     if ocr is None:
         return None
+    # UI 挂的是 CardTitleOcr：它的 find_text 故意返回空（防整屏 OCR），
+    # 这一小块要真认字，就直接用它的底层 RapidOCR。
+    from src.vision.rapid_ocr import CardTitleOcr
+
+    if isinstance(ocr, CardTitleOcr):
+        ocr = ocr._provider
     lift = _STAGE_ID_STAR_LIFT if star_lift is None else star_lift
+    # 只裁地图中间一块认字，不整屏；读到的框 y 要加回裁剪偏移。
+    patch_top = _STAGE_PATCH_TOP
+    patch = image[patch_top:_STAGE_PATCH_BOTTOM, :]
+    if patch.size == 0:
+        return None
     try:
-        hits = ocr.find_text(image, target)
+        hits = ocr.find_text(patch, target)
     except Exception:  # OCR 异常当没读到，不乱点
         return None
+    hits = [
+        Match(
+            template_id=hit.template_id,
+            label=hit.label,
+            scene=hit.scene,
+            role=hit.role,
+            box=Box(hit.box.x, hit.box.y + patch_top, hit.box.w, hit.box.h),
+            score=hit.score,
+            scale=hit.scale,
+        )
+        for hit in hits
+    ]
     hits = [hit for hit in hits if hit.score >= _STAGE_ID_TEXT_MIN_SCORE]
     if not hits:
         return None
@@ -3332,6 +3372,7 @@ def _click_4_7(task, image, clf, message: str):
     from src.vision.stage_id import read_stage_id
     from src.vision.types import Box
 
+    _ABORT = object()          # 认字引擎不可用/出错：整函数返回 None
     bubbles = find_bubble_shapes(image)
     if not bubbles:
         return None
@@ -3340,28 +3381,20 @@ def _click_4_7(task, image, clf, message: str):
         # UI 挂的包装 find_text 故意返回空；这一小块要真认字，用它的底层引擎。
         finder = finder._provider
 
-    for bubble in bubbles:
-        box = Box(
-            x=max(0, int(bubble.x) - _FOUR_7_BUBBLE_REACH_X),
-            y=max(0, int(bubble.y) + int(bubble.h * 0.2)),
-            w=int(bubble.w) + _FOUR_7_BUBBLE_REACH_X * 2,
-            h=_FOUR_7_CROP_H,
-        )
-        read = read_stage_id(image, box)
-        if read.stage_id != "4-7":
-            continue
+    def _after_read(box, read):
+        """读到「4-7」之后的处理：返回 StepResult / None（这个气泡跳过） / _ABORT。"""
         if finder is None:
-            return None
+            return _ABORT
         crop = image[box.y : box.y + box.h, box.x : box.x + box.w]
         if crop.size == 0:
-            continue
+            return None
         try:
             hits = finder.find_text(crop, "4-7")
         except Exception:  # 认字出错就当没看到，不乱点
-            return None
+            return _ABORT
         hits = [hit for hit in hits if hit.score >= _STAGE_ID_TEXT_MIN_SCORE]
         if not hits:
-            continue
+            return None
         best = max(hits, key=lambda item: item.score)
         centre = best.box.center
         x = box.x + int(centre[0])
@@ -3387,6 +3420,38 @@ def _click_4_7(task, image, clf, message: str):
             status="continue",
             message=action.brief(),
         )
+
+    def _box_of(bubble):
+        return Box(
+            x=max(0, int(bubble.x) - _FOUR_7_BUBBLE_REACH_X),
+            y=max(0, int(bubble.y) + int(bubble.h * 0.2)),
+            w=int(bubble.w) + _FOUR_7_BUBBLE_REACH_X * 2,
+            h=_FOUR_7_CROP_H,
+        )
+
+    # 第一遍只读一次（不加边、不放大）：别的 NPC 气泡读不出编号时不再跑整套重读。
+    for bubble in bubbles:
+        box = _box_of(bubble)
+        read = read_stage_id(image, box, enable_reread=False)
+        if read.stage_id != "4-7":
+            continue
+        result = _after_read(box, read)
+        if result is _ABORT:
+            return None
+        if result is not None:
+            return result
+
+    # 第一遍都没读到「4-7」：再照原样来一遍，这次保留重读。
+    for bubble in bubbles:
+        box = _box_of(bubble)
+        read = read_stage_id(image, box)
+        if read.stage_id != "4-7":
+            continue
+        result = _after_read(box, read)
+        if result is _ABORT:
+            return None
+        if result is not None:
+            return result
     return None
 
 
@@ -4169,13 +4234,13 @@ def step_talk_mejita(task, image, clf):
             "已经在商店里，但没有匹配到「梅姬塔 / 商店的老板娘」的头像。"
             "不会点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」，也不会点底部名字牌。",
         )
-    return _halt(
+    # 点完「商店」到画面切进店里有一两帧延迟，别在这一帧判失败。
+    return _wait(
         task,
         clf,
         clf.scene,
-        "还没进商店",
-        "「保证商路畅通」（南赛拉姆）要先在城里进「商店」，再和梅姬塔对话。"
-        "现在还没看到她。不会点协会、酒馆或探险来代替。",
+        "等进商店",
+        "刚点了「商店」，画面还没切进去，等下一帧再找梅姬塔。",
     )
 
 
@@ -4280,13 +4345,13 @@ def step_talk_lilitos_shopkeeper(task, image, clf):
             "已经在商店里，但没有匹配到「王城商店老板娘」的头像。"
             "不会点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」，也不会点底部名字牌。",
         )
-    return _halt(
+    # 点完「商店」到画面切进店里有一两帧延迟，别在这一帧判失败。
+    return _wait(
         task,
         clf,
         clf.scene,
-        "还没进商店",
-        "「保证商路畅通」（王城莉莉托斯）要先在城里进「商店」，再和老板娘对话。"
-        "现在还没看到她。不会点协会、酒馆或探险来代替。",
+        "等进商店",
+        "刚点了「商店」，画面还没切进去，等下一帧再找老板娘。",
     )
 
 

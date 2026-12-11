@@ -23,6 +23,9 @@
         <button class="nav-item" data-page="weekly" type="button">
           <img class="nav-icon" src="icons/nav-weekly.png" alt="">周常任务
         </button>
+        <button class="nav-item" data-page="event" type="button">
+          <img class="nav-icon" src="icons/nav-event.png" alt="">活动
+        </button>
         <button class="nav-item" data-page="egg" type="button">
           <img class="nav-icon" src="icons/nav-egg.png" alt="">孵蛋
         </button>
@@ -104,6 +107,7 @@
         <div class="daily-cards" id="daily-cards">
           <section class="shop" id="shop-card"></section>
           <section class="shop" id="pudding-card"></section>
+          <section class="shop" id="challenge-card"></section>
           <section class="shop" id="sweep-card"></section>
         </div>
         <div class="bulk-row">
@@ -122,6 +126,21 @@
           <div class="pill idle" id="weekly-pill"><span class="dot"></span><span class="label">待机</span></div>
         </div>
         <div class="weekly-grid" id="weekly-grid"></div>
+      </section>
+
+      <section class="page" id="page-event">
+        <div class="page-head">
+          <div>
+            <h1>活动</h1>
+            <div class="sub">和日常、周常并立；可由一键开始执行，也可单独开始</div>
+          </div>
+          <div class="egg-head-actions">
+            <button class="btn primary" id="btn-event-start" type="button">开始活动</button>
+            <button class="btn ghost" id="btn-event-stop" type="button" disabled>停止</button>
+            <div class="pill idle" id="event-pill"><span class="dot"></span><span class="label">待机</span></div>
+          </div>
+        </div>
+        <div class="weekly-grid" id="event-grid"></div>
       </section>
 
       <section class="page" id="page-egg">

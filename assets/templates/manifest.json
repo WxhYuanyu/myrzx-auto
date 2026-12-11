@@ -6273,6 +6273,96 @@
       "width": 160,
       "height": 90,
       "notes": "培育室（巢位页）右下角「农场」按钮，点它回牧场。来自 2026-12-06 实机 1080×1920 截图（03-nests.png），原图直裁未缩放。"
+    },
+    {
+      "id": "event_mine_button",
+      "file": "event_mine_button.png",
+      "source": "data/replay 实机 1080×1920（莉莉托斯地区图底栏）",
+      "scene": null,
+      "role": "click_only",
+      "label": "矿洞",
+      "click_target": true,
+      "threshold": 0.85,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "地区图底部中间「矿洞」按钮（矿车图标 + 「矿洞」二字），双倍矿洞活动从地区图进矿洞用。不是结晶矿洞的入口 mine_entrance。2026-12-09 实机直裁，未缩放。",
+      "width": 205,
+      "height": 150
+    },
+    {
+      "id": "event_mine_ore_blue",
+      "file": "event_mine_ore_blue.png",
+      "source": "data/replay 实机 1080×1920（双倍矿洞第 9 层）",
+      "scene": null,
+      "role": "status",
+      "label": "矿洞蓝矿",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "双倍矿洞上一层（第 9 层）左侧的蓝矿：带蓝色晶体的灰色岩块整块裁切。只在这一屏用，认不到不回退。2026-12-09 实机直裁。",
+      "width": 435,
+      "height": 185
+    },
+    {
+      "id": "event_mine_ore_green",
+      "file": "event_mine_ore_green.png",
+      "source": "data/replay 实机 1080×1920（双倍矿洞第 9 层）",
+      "scene": null,
+      "role": "status",
+      "label": "矿洞绿矿",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "双倍矿洞上一层（第 9 层）右侧的绿矿：带绿色晶体的岩块（右侧被屏幕边缘切掉一点，按可见部分裁）。只在这一屏用。2026-12-09 实机直裁。",
+      "width": 240,
+      "height": 165
+    },
+    {
+      "id": "event_mine_ore_yellow",
+      "file": "event_mine_ore_yellow.png",
+      "source": "data/replay 实机 1080×1920（双倍矿洞第 10 层）",
+      "scene": null,
+      "role": "status",
+      "label": "矿洞黄矿",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "双倍矿洞第 10 层右侧的黄矿：取带 2 颗亮黄晶体的右半边，避开左边的木梯和右边的镐子。只在这一屏用。2026-12-09 实机直裁。",
+      "width": 225,
+      "height": 212
+    },
+    {
+      "id": "event_mine_ore_red",
+      "file": "event_mine_ore_red.png",
+      "source": "data/replay 实机 1080×1920（双倍矿洞第 10 层）",
+      "scene": null,
+      "role": "status",
+      "label": "矿洞红矿",
+      "click_target": false,
+      "threshold": 0.8,
+      "scales": [
+        0.95,
+        1.0,
+        1.05
+      ],
+      "notes": "双倍矿洞第 10 层左侧的红矿：带红色晶体的灰色岩块整块裁切，四周留了背景。只在这一屏用。2026-12-09 实机直裁。",
+      "width": 460,
+      "height": 208
     }
   ],
   "notes": "旧模板多从 tests/fixtures/screens 的局部裁切图取得；类型1全程在 tests/fixtures/walkthrough；类型2交物品在 tests/fixtures/turn_in；类型3多场战斗在 tests/fixtures/multi_battle。带 scales 的全分辨率模板只扫列出的尺度。喳喳布林入侵按屏幕原文。任何模板都不用于点击「扫荡」。"

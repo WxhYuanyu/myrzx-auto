@@ -1,16 +1,16 @@
-"""周常「挑战赛」：进所选城的协会 → 点「挑战赛」→ 反复「开始匹配」打完剩余次数 → 离开。
+"""日常「挑战赛」：进所选城的协会 → 点「挑战赛」→ 反复「开始匹配」打到进不去为止 → 离开。
 
 只做这些：
   城里（navigation.step 负责走过去、点「协会」）→ 协会里点「挑战赛」→ 等挑战赛页
-  → 读「剩余 N/8」：N 为 0 就点「离开」回协会，再走 step_leave_association 结束；
-    N > 0 就点「开始匹配」，匹配/战斗自动，战斗用 _plan_battle 等，结算用 _plan_victory，
-    「获得物品」用 dismiss_loot（不是任务结算）→ 回到挑战赛页再来一轮。
+  → 点「开始匹配」，匹配/战斗自动，战斗用 _plan_battle 等，结算用 _plan_victory，
+    「获得物品」用 dismiss_loot（不是任务结算）→ 回到挑战赛页再来一轮；
+    连点 3 次都进不去战斗，就当次数用完，点「离开」回协会，再走 step_leave_association 结束。
+  不读屏幕上的「剩余 N/8」，挑战赛不再调用 OCR。
 不点「徽章兑换」「战阵登记」「排行榜」「?」「扫荡」「兑换」「战阵」「购买」。
 """
 
 from __future__ import annotations
 
-import re
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,12 +26,6 @@ from src.vision.types import Scene
 # 五个可选城（下拉框用），默认王城莉莉托斯。
 CHALLENGE_CITIES = (LILITOS, LIANHU, BEI_SERAM, NAN_SERAM, LANGREN)
 DEFAULT_CHALLENGE_CITY = LILITOS
-
-# 「剩余 N/8」在 1080×1920 上的位置（左、上、右、下）。
-REMAINING_BOX = (440, 1475, 630, 1525)
-# 「剩余 N/8」：OCR 有时把斜杠读成全角「／」、把这一行拆成两段（「剩余：8／」+「/8」），
-# 所以先把这一小块读到的文字拼起来，再抓斜杠前面的数字。
-_REMAINING_RE = re.compile(r"(\d+)\s*[/／]")
 
 # 只比这一步用得到的场景图，别把全部场景标记都扫一遍。
 SCENE_SPEC_IDS = frozenset(
@@ -78,32 +72,16 @@ class WeeklyChallengeTask(DailyCommissionTask):
         self.phase = Phase.ACCEPT
         self.on_challenge_page = False     # 已经进过挑战赛页（之后不再调 navigation.step）
         self.matched = False               # 这一轮已经点过「开始匹配」
-        self.leaving = False               # 剩余为 0，正在点「离开」/退出协会
-        self.rounds = 0
-        self._scene_specs = [
-            spec for spec in self.specs if (not spec.is_scene_marker) or spec.id in SCENE_SPEC_IDS
-        ]
+        self.start_clicks = 0              # 点了「开始匹配」但还没进战斗的次数
+        self.leaving = False               # 次数用完，正在点「离开」/退出协会
+        # 判画面和委托（DailyCommissionTask）保持一致：用全量模板。
+        # 之前只留 SCENE_SPEC_IDS 几张场景标记，同一张关卡图会判成 UNKNOWN，
+        # 公共寻路据此看错位置，会在大地图上连划被当成卡住。
+        self._scene_specs = list(self.specs)
 
     def _place(self):
         """公共导航问「要去哪座城」时回答所选城。"""
         return self.city
-
-    # ---------- 读剩余次数 ----------
-    def read_remaining(self, image_bgr: np.ndarray) -> int | None:
-        """只裁「剩余 N/8」那一小块读字；读不到返回 None。"""
-        left, top, right, bottom = REMAINING_BOX
-        x0, y0 = scale_point(image_bgr, left, top)
-        x1, y1 = scale_point(image_bgr, right, bottom)
-        crop = image_bgr[y0:y1, x0:x1]
-        if crop.size == 0 or self.ocr is None:
-            return None
-        try:
-            texts = self.ocr.read_text(crop)
-        except Exception:  # OCR 异常当读不到，不乱点
-            return None
-        joined = "".join(text for text, _score in texts).replace("：", ":")
-        found = _REMAINING_RE.search(joined)
-        return int(found.group(1)) if found else None
 
     # ---------- 主流程 ----------
     def plan(self, image_bgr: np.ndarray) -> StepResult:
@@ -114,6 +92,7 @@ class WeeklyChallengeTask(DailyCommissionTask):
         loot = self._require(image_bgr, "loot_title")
         if clf.scene is Scene.LOOT_REWARD or loot is not None:
             self.matched = False
+            self.start_clicks = 0      # 已经进去过了：重新从 0 数
             return verbs.dismiss_loot(
                 self,
                 image_bgr,
@@ -125,9 +104,10 @@ class WeeklyChallengeTask(DailyCommissionTask):
         touch = self._require(image_bgr, "touch_continue")
         if clf.scene is Scene.VICTORY or touch is not None or self._require(image_bgr, "battle_victory") is not None:
             self.matched = False
+            self.start_clicks = 0
             return self._plan_victory(image_bgr, clf)
 
-        # 挑战赛页优先于「等战斗」：打完回到这一页要看剩余再进下一轮。
+        # 挑战赛页优先于「等战斗」：打完回到这一页再进下一轮。
         title = self._require(image_bgr, "challenge_title")
         if title is not None:
             return self._plan_challenge_page(image_bgr, clf)
@@ -142,7 +122,12 @@ class WeeklyChallengeTask(DailyCommissionTask):
             # 已经开始过（匹配动画/转场）：不回头找协会，等下一帧。
             return _wait(clf, "等待挑战赛页面", "匹配中或页面正在切换，先等下一帧，不点别的。")
 
-        # 已经在协会里（看得见「挑战赛」）就先点它，别再让导航去理协会。
+        # 还没进协会：整套交给公共寻路（和委托同一条路），去城、点协会都由它管。
+        nav = navigation.step(self, image_bgr, clf)
+        if nav is not None:
+            return nav
+
+        # 寻路已经没别的可说、而画面里就是协会里的「挑战赛」按钮：点它。
         # 点了不一定进得去：只有真的看到 challenge_title 才算进了挑战赛页，所以这里不改标记。
         challenge = self._require(image_bgr, "association_challenge")
         if challenge is not None:
@@ -154,11 +139,6 @@ class WeeklyChallengeTask(DailyCommissionTask):
                 "在协会里点左下角「挑战赛」，进入驯养师挑战赛页面。"
                 "不点「转换」「委托」，也不点「徽章兑换」「战阵登记」「排行榜」。",
             )
-
-        # 还没进协会：交给公共导航（去城、点协会）。
-        nav = navigation.step(self, image_bgr, clf)
-        if nav is not None:
-            return nav
         return _wait(
             clf,
             "等待进入协会",
@@ -169,38 +149,30 @@ class WeeklyChallengeTask(DailyCommissionTask):
     def _plan_challenge_page(self, image_bgr: np.ndarray, clf: Classification) -> StepResult:
         self.on_challenge_page = True
         self.matched = False
-        remaining = self.read_remaining(image_bgr)
-        if remaining is None:
-            # 读不到就先等：等 0 的时候不能误点「开始匹配」。
-            return _wait(
-                clf,
-                "等待剩余次数",
-                "这一帧没读到「剩余 N/8」，先等下一帧再读；不点「开始匹配」，也不点别的。",
-            )
-        if remaining <= 0:
+        if self.start_clicks >= 3:
+            # 连点三次都没进战斗，说明次数已经没了，这一页的「开始匹配」不会再响应。
             leave = self._require(image_bgr, "challenge_leave")
             if leave is None:
-                return _wait(clf, "等待离开", "剩余次数是 0，但没认到左下「离开」，先等下一帧。")
+                return _wait(clf, "等待离开", "次数已用完，但没认到左下「离开」，先等下一帧。")
             self.leaving = True
             return self._click_result(
                 clf.scene,
                 clf,
                 list(clf.matches) + [leave],
                 leave,
-                "剩余次数已为 0，点左下「离开」回协会，再退出协会。不点「徽章兑换」「战阵登记」。",
+                "连点 3 次开始匹配都没进去，挑战赛次数已用完，点左下「离开」",
             )
         start = self._require(image_bgr, "challenge_start_match")
         if start is None:
             return _wait(clf, "等待开始匹配", "挑战赛页上没认到「开始匹配」，先等下一帧，不点别的。")
         self.matched = True
-        self.rounds += 1
-        left = f"（剩余 {remaining}/8）"
+        self.start_clicks += 1
         return self._click_result(
             clf.scene,
             clf,
             list(clf.matches) + [start],
             start,
-            f"点中央「开始匹配」{left}开打；匹配和战斗会自动进行。"
+            "点中央「开始匹配」开打；匹配和战斗会自动进行。"
             "不点「徽章兑换」「战阵登记」「排行榜」或「?」。",
         )
 
@@ -217,10 +189,10 @@ class WeeklyChallengeTask(DailyCommissionTask):
                 action=PlannedAction(
                     kind="halt",
                     label="挑战赛结束",
-                    message=f"剩余次数已为 0，已退出协会。本轮共匹配 {self.rounds} 次，挑战赛结束。",
+                    message=f"挑战赛次数已用完，已退出协会。",
                 ),
                 status="done",
-                message=f"周常「挑战赛」结束（匹配 {self.rounds} 次）。",
+                message="日常「挑战赛」结束。",
             )
         return result
 

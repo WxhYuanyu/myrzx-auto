@@ -35,7 +35,8 @@ import cv2
 import numpy as np
 
 from src import config
-from src.tasks import verbs
+from src.tasks import navigation, verbs
+from src.tasks.locations import LANGREN
 from src.tasks.base import PlannedAction, StepResult, TaskBase
 from src.vision.match import find_template, match_template
 from src.vision.templates import load_templates, templates_by_id
@@ -108,6 +109,7 @@ class CastleView:
     leave_text: Match | None = None
     nav_action: PlannedAction | None = None  # 通用寻路给出的动作（大地图找城）
     moved: bool = True
+    in_target_city: bool = False            # 这座城是不是本任务的目标城（浪人岬）
     scene: Scene = Scene.UNKNOWN
     castle: Match | None = None             # 地区图上的「林中古堡」模板
     fight: StepResult | None = None         # 战斗胜利/获得物品：通用流程给出的动作
@@ -177,6 +179,9 @@ class WeeklyCastleTask(TaskBase):
         )
         self.ocr = ocr
         self._monster_finder = monster_finder
+        # 通用寻路要知道目标城：「林中古堡只在浪人岬」，矿洞改成南赛拉姆。
+        self.travel_place = LANGREN
+        self.pending_city: str | None = None
         # 实机联调用：置 1 时点出「驱赶」就停，不点驱赶。
         self.stop_at_expel = os.environ.get("WEEKLY_CASTLE_STOP_AT_EXPEL") == "1"
         self.phase = "to_region"
@@ -505,11 +510,16 @@ class WeeklyCastleTask(TaskBase):
             Scene.STAGE_MAP,
             Scene.STAGE_DESERT,
         }
-        city = scene in {Scene.CITY_LILITOS, Scene.CITY_TURANDON}
+        city = scene in {Scene.CITY_LILITOS, Scene.CITY_TURANDON} or navigation.in_city(self, image)
         world = scene is Scene.WORLD_MAP
         battle = scene in {Scene.BATTLE, Scene.VICTORY, Scene.LOOT_REWARD}
+        # 只有出城阶段、又认出城里时，才去判断这座城是不是浪人岬（要读标题，别每帧都算）。
+        in_target_city = (
+            city and self.phase == "to_region" and navigation.city_is_target(self, image, clf)
+        )
         view = CastleView(
             city=city,
+            in_target_city=in_target_city,
             world=world,
             region=region,
             battle=battle,
@@ -685,8 +695,8 @@ class WeeklyCastleTask(TaskBase):
             self.region_swipes = 0
             return self._decide_region_sequence(view)
         if view.city:
-            # 已经在浪人岬城内：直接点「探险」进地区图，不再出去绕一圈。
-            if view.explore_button is not None:
+            # 只有确认在浪人岬城内才点「探险」；别的城（南赛拉姆等）先回大地图。
+            if view.in_target_city and view.explore_button is not None:
                 box = view.explore_button.box
                 self.reached_target_city = True
                 return _Step(
@@ -718,6 +728,7 @@ class WeeklyCastleTask(TaskBase):
         if view.world and view.langren is not None:
             box = view.langren.box
             self.reached_target_city = True
+            self.pending_city = "浪人岬"      # 刚从大地图点进这座城
             return _Step(
                 PlannedAction(
                     kind="click",

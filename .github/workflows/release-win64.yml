@@ -16,6 +16,8 @@ permissions:
 
 env:
   APP_NAME: "牧羊人之心自动化助手"
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
 
 jobs:
   build-release:

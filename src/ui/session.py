@@ -923,6 +923,16 @@ class UiSession:
             self.add_log(name_of(quest_id), "失败", "本条失败，已跳过并继续下一项。")
 
         if not current_id or current_id not in self._sweep_allowed:
+            # 只是赶路/看板子：把还挂着「正在执行」的那条退回待执行，不写「正在执行」。
+            previous = self._sweep_current
+            if (
+                previous
+                and previous in self._sweep_allowed
+                and self.task_status.get(previous) is TaskStatus.RUNNING
+            ):
+                self.task_status[previous] = TaskStatus.TODO
+            if not current_id:
+                self._sweep_current = None
             return
         if current_id == self._sweep_current:
             return
@@ -949,18 +959,15 @@ class UiSession:
         self._sweep_logged_running.clear()
         self._sweep_logged_done.clear()
         self._sweep_logged_failed.clear()
-        self.current_task_id = next(iter(allowed), None)
-        # 把已勾选且仍是待执行的委托标成即将扫描；具体「正在执行」由执行器结果回写。
-        running_name = "每日委托"
+        # 不提前标「正在执行」：赶路/看板阶段还没接取任何委托，
+        # 具体哪一条在跑由执行器每帧报的进度决定。
+        self.current_task_id = None
         try:
-            first = first_recipe_for_sweep(allowed_ids=allowed)
-            running_name = first.name
-            self.current_task_id = first.quest_id
-            self.task_status[first.quest_id] = TaskStatus.RUNNING
+            first_recipe_for_sweep(allowed_ids=allowed)
         except RuntimeError as exc:
             self.add_log("每日委托", "已跳过", str(exc))
             return True
-        self.add_log("每日委托", "正在执行", f"按高/中/低扫已勾选的委托，从「{running_name}」开始。")
+        self.add_log("每日委托", "正在执行", "按高/中/低扫已勾选的委托。")
         outcome = self._require_executor().run_sweep(
             allowed, self.should_stop, on_progress=self._on_sweep_progress
         )
@@ -1199,10 +1206,12 @@ class LiveTaskExecutor(TaskExecutor):
             directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
             enabled=bool(config.REPLAY_RECORD_ENABLED),
         )
+        frame_source = AdbFrameSource(device)
+        clicker = AdbClicker(device)
         result = run_live(
             task,
-            AdbFrameSource(device).grab,
-            AdbClicker(device),
+            frame_source.grab,
+            clicker,
             should_stop=should_stop,
             replay_recorder=recorder,
         )
@@ -1212,6 +1221,16 @@ class LiveTaskExecutor(TaskExecutor):
             return StepOutcome(status="paused", message=result.message)
         if result.status == "done":
             return StepOutcome(status="done", message=result.message)
+        if not should_stop():
+            # 失败多半还停在商店里：点一次「离开」收尾，免得下一个任务从商店起步。
+            try:
+                frame = frame_source.grab()
+                leave = task._require(frame, "shop_leave")
+                if leave is not None:
+                    clicker.click(*leave.box.center)
+                    time.sleep(config.ACTION_INTERVAL_SEC)
+            except Exception:  # noqa: BLE001 - 收尾失败不影响「失败」这个结论
+                pass
         return StepOutcome(status="failed", message=result.message)
 
     def run_pudding_ticket(self, should_stop: Callable[[], bool]) -> StepOutcome:
@@ -1253,7 +1272,7 @@ class LiveTaskExecutor(TaskExecutor):
     ) -> StepOutcome:
         from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
         from src.live import run_live
-        from src.tasks.daily_commission import DailyCommissionTask
+        from src.tasks.daily_commission import DailyCommissionTask, Phase
         from src.vision.rapid_ocr import CardTitleOcr
 
         try:
@@ -1272,9 +1291,16 @@ class LiveTaskExecutor(TaskExecutor):
         )
         def should_stop_with_progress() -> bool:
             # run_live 每帧都会问一次「要不要停」，顺手把当前进度报给界面。
+            # 赶路 / 看委托板未接取（ACCEPT）时 task.recipe 只是占位导航配方，
+            # 不能当成正在执行，这时报 None。
             if on_progress is not None:
+                current_id = (
+                    None
+                    if task.phase is Phase.ACCEPT
+                    else getattr(task.recipe, "quest_id", None)
+                )
                 on_progress(
-                    getattr(task.recipe, "quest_id", None),
+                    current_id,
                     tuple(task.sweep.done_ids),
                     tuple(task.sweep.failed_ids),
                 )

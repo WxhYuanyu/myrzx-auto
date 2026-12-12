@@ -124,7 +124,13 @@ class PuddingTicketTask(DailyCommissionTask):
         if rows:
             return self._plan_rows(image_bgr, clf, rows)
 
-        exchange = self._require(image_bgr, "stage_3b_exchange")
+        # 商店画面底栏也有「兑换」页签（和 3-B 那个很像）：在商店里绝不点它，
+        # 交给公共寻路把店离掉，回到地区图再找 3-B。
+        in_shop = (
+            self._require(image_bgr, "shop_gold_title") is not None
+            or self._require(image_bgr, "shop_tab_gold") is not None
+        )
+        exchange = None if in_shop else self._require(image_bgr, "stage_3b_exchange")
         if exchange is not None:
             return self._click_result(
                 clf.scene,

@@ -24,6 +24,46 @@ _CHEAP_DIFF = 6.0
 Precise = Callable[[np.ndarray, tuple[int, int, int, int]], object]
 
 
+def _all_ints(value: object) -> bool:
+    return isinstance(value, tuple) and all(
+        isinstance(item, int) and not isinstance(item, bool) for item in value
+    )
+
+
+def _cells_within_one(a: object, b: object) -> bool:
+    """两个纯 int 元组等长、且每一格相差不超过 1。"""
+    if not (_all_ints(a) and _all_ints(b)) or len(a) != len(b):
+        return False
+    return all(abs(x - y) <= 1 for x, y in zip(a, b))
+
+
+def _same_precise(previous: object, current: object) -> bool:
+    """细看签名是否「基本没变」。
+
+    格子均值做 //4 后会在边界抖一格（25↔24），严格不等会把判底清掉，
+    所以允许每格 ±1；但锚点（物品名/位置那半截）必须完全相同。
+    """
+    if previous == current:
+        return True
+    if previous is None or current is None:
+        return False
+
+    # (anchors, cells) 形态：先看锚点，锚点一致才比格子。
+    if (
+        isinstance(previous, tuple)
+        and isinstance(current, tuple)
+        and len(previous) == 2
+        and len(current) == 2
+        and isinstance(previous[1], tuple)
+        and isinstance(current[1], tuple)
+    ):
+        if previous[0] != current[0]:
+            return False
+        return _cells_within_one(current[1], previous[1])
+
+    return _cells_within_one(previous, current)
+
+
 @dataclass
 class ListScroll:
     """一次清单的滚动状态。商店、背包各持有一份。"""
@@ -78,10 +118,11 @@ class ListScroll:
             return self._not_bottom()
         # 第一次细看只记下基准，还不算「没变化」。
         # 之后要连续两次细看都一样，才认定到底。
-        if self._prev_precise is None or signature != self._prev_precise:
+        if self._prev_precise is None or not _same_precise(self._prev_precise, signature):
             self._prev_precise = signature
             self.unchanged = 0
             return self._ask_swipe()
+        # 抖动范围内：保留最初的基准，避免逐帧漂移把「没变」慢慢变成「变了」。
         self.unchanged += 1
         if self.unchanged >= 2:
             self.reached_bottom = True

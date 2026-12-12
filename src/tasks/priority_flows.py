@@ -2427,6 +2427,7 @@ def step_talk_metaya(task, image, clf):
     match = task._require(image, npc)
     if match is not None:
         task.step_armed = True
+        task._talk_prev_sig = None
         return task._click_result(
             clf.scene,
             clf,
@@ -2436,21 +2437,35 @@ def step_talk_metaya(task, image, clf):
             "也不要点「购买」或任何商品。",
         )
     if _in_shop(task, image):
-        return _wait(
+        # 刚进商店老板娘有一次性的缩放：等画面稳定再认脸，别一帧认不到就判失败。
+        current = navigation._map_signature(image)
+        previous = getattr(task, "_talk_prev_sig", None)
+        if previous is None or current is None or navigation._map_moved(previous, current):
+            task._talk_prev_sig = current
+            return _wait(
+                task,
+                clf,
+                clf.scene,
+                "等画面稳定",
+                "刚进商店老板娘还在缩放，等画面稳定再认脸。",
+            )
+        task._talk_prev_sig = None
+        return _halt(
             task,
             clf,
             clf.scene,
-            "等待梅塔娅",
-            "已经在商店里，但这帧还没匹配到「梅塔娅」的头像。"
-            "先等下一帧，不点气泡，也不要点「购买」。",
+            "未找到梅塔娅",
+            "已经在商店里，画面也稳定了，但没有匹配到「梅塔娅」的头像。"
+            "不会点对话气泡，也不会点「购买」。",
         )
-    return _halt(
+    # 点完「商店」到画面切进店里有一两帧延迟，别在这一帧判失败。
+    task._talk_prev_sig = None
+    return _wait(
         task,
         clf,
         clf.scene,
-        "未找到梅塔娅",
-        "要在商店里点「梅塔娅」的头像，但现在既不像在商店，也没有匹配到这张脸。"
-        "不会点对话气泡，也不会点「购买」。",
+        "等进商店",
+        "刚点了「商店」，画面还没切进去，等下一帧再找老板娘。",
     )
 
 
@@ -4218,6 +4233,7 @@ def step_talk_mejita(task, image, clf):
     match = task._require(image, npc)
     if match is not None:
         task.step_armed = True
+        task._talk_prev_sig = None
         return task._click_result(
             clf.scene,
             clf,
@@ -4226,21 +4242,35 @@ def step_talk_mejita(task, image, clf):
             "在商店点击「梅姬塔」的头像，不要点气泡，也不要点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」。",
         )
     if _in_shop(task, image):
+        # 刚进商店老板娘有一次性的缩放：等画面稳定再认脸，别一帧认不到就判失败。
+        current = navigation._map_signature(image)
+        previous = getattr(task, "_talk_prev_sig", None)
+        if previous is None or current is None or navigation._map_moved(previous, current):
+            task._talk_prev_sig = current
+            return _wait(
+                task,
+                clf,
+                clf.scene,
+                "等画面稳定",
+                "刚进商店老板娘还在缩放，等画面稳定再认脸。",
+            )
+        task._talk_prev_sig = None
         return _halt(
             task,
             clf,
             clf.scene,
             "未找到梅姬塔",
-            "已经在商店里，但没有匹配到「梅姬塔 / 商店的老板娘」的头像。"
+            "已经在商店里，画面也稳定了，但没有匹配到「梅姬塔 / 商店的老板娘」的头像。"
             "不会点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」，也不会点底部名字牌。",
         )
     # 点完「商店」到画面切进店里有一两帧延迟，别在这一帧判失败。
+    task._talk_prev_sig = None
     return _wait(
         task,
         clf,
         clf.scene,
         "等进商店",
-        "刚点了「商店」，画面还没切进去，等下一帧再找梅姬塔。",
+        "刚点了「商店」，画面还没切进去，等下一帧再找老板娘。",
     )
 
 
@@ -4328,6 +4358,7 @@ def step_talk_lilitos_shopkeeper(task, image, clf):
     match = task._require(image, npc)
     if match is not None:
         task.step_armed = True
+        task._talk_prev_sig = None
         return task._click_result(
             clf.scene,
             clf,
@@ -4337,15 +4368,29 @@ def step_talk_lilitos_shopkeeper(task, image, clf):
             "「离开」「时装」「兑换」或「氪金」。",
         )
     if _in_shop(task, image):
+        # 刚进商店老板娘有一次性的缩放：等画面稳定再认脸，别一帧认不到就判失败。
+        current = navigation._map_signature(image)
+        previous = getattr(task, "_talk_prev_sig", None)
+        if previous is None or current is None or navigation._map_moved(previous, current):
+            task._talk_prev_sig = current
+            return _wait(
+                task,
+                clf,
+                clf.scene,
+                "等画面稳定",
+                "刚进商店老板娘还在缩放，等画面稳定再认脸。",
+            )
+        task._talk_prev_sig = None
         return _halt(
             task,
             clf,
             clf.scene,
             "未找到老板娘",
-            "已经在商店里，但没有匹配到「王城商店老板娘」的头像。"
+            "已经在商店里，画面也稳定了，但没有匹配到「王城商店老板娘」的头像。"
             "不会点「购买全部」「购买」「离开」「时装」「兑换」或「氪金」，也不会点底部名字牌。",
         )
     # 点完「商店」到画面切进店里有一两帧延迟，别在这一帧判失败。
+    task._talk_prev_sig = None
     return _wait(
         task,
         clf,

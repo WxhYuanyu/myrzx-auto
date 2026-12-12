@@ -185,4 +185,4 @@ jobs:
             gh release create $Tag $Zip --repo $Repo --target main --title $Title --notes-file $Notes --latest
             if ($LASTEXITCODE -ne 0) { throw "create failed" }
           }
-          gh release view $Tag --repo $Repo --json url,tagName,isDraft,isLatest,assets
+          gh release view $Tag --repo $Repo --json url,tagName,isDraft,assets

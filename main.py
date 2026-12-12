@@ -78,7 +78,9 @@ def _configure_logging(*, verbose: bool, ui: bool) -> None:
             pass
 
     if ui:
-        log_dir = _ROOT / "data"
+        from src import config
+
+        log_dir = config.DATA_DIR
         log_dir.mkdir(parents=True, exist_ok=True)
         fh = logging.FileHandler(log_dir / "ui_run.log", encoding="utf-8")
         fh.setFormatter(fmt)
@@ -91,6 +93,9 @@ def _configure_logging(*, verbose: bool, ui: bool) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
+    # 打包成 exe 后双击运行没有参数：默认开桌面界面。
+    if argv is None and getattr(sys, "frozen", False) and len(sys.argv) == 1:
+        argv = ["--ui"]
     args = parser.parse_args(argv)
     _configure_logging(verbose=bool(args.verbose), ui=bool(args.ui))
 

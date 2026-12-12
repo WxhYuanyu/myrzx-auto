@@ -478,6 +478,26 @@
     qs("#egg-card").innerHTML =
       `<div class="row">${checkButton(item)}<div class="meta"><div class="name">${escapeHtml(item.name)}</div><div class="place">${escapeHtml(item.place || "")}</div></div>${statusBadge(item)}</div>` +
       `<div class="goods"><div class="goods-flow">${flow}</div>${dots}</div>`;
+
+    const pudding = data.egg_hatch_pudding;
+    const puddingCard = qs("#egg-pudding-card");
+    if (puddingCard) {
+      if (!pudding) {
+        puddingCard.innerHTML = "";
+      } else {
+        const puddingLines = [
+          "在任意城点「农场」→「培育室」（不点「派遣」）",
+          "点空巢放蛋 → 选蛋页点绿色筛选",
+          "只放绿框的布丁史莱姆蛋；没有就收尾回城",
+          "和「自助孵蛋」互斥，只能勾一个。",
+        ];
+        const puddingFlow = puddingLines.map((line) => `<div>${mark(line)}</div>`).join("");
+        puddingCard.innerHTML =
+          `<div class="row">${checkButton(pudding)}<div class="meta"><div class="name">${escapeHtml(pudding.name)}</div><div class="place">${escapeHtml(pudding.place || "")}</div></div>${statusBadge(pudding)}</div>` +
+          `<div class="goods"><div class="goods-flow">${puddingFlow}</div></div>` +
+          `<div class="note warn">不会自动「派遣」，孵好后请手动收取；手动收完前切回「自助孵蛋」会把已孵好的布丁史莱姆派走。</div>`;
+      }
+    }
     const eggStart = qs("#btn-egg-start");
     const eggStop = qs("#btn-egg-stop");
     const running = data.run_status === "running";
@@ -508,7 +528,17 @@
     }
   }
 
+  const EGG_CONFIRM_TEXT = {
+    egg_hatch:
+      "勾选「自助孵蛋」前，请先去培育所确认没有需要手动收取的布丁史莱姆。自助孵蛋会自动点击「派遣」，可能把已孵好的布丁史莱姆派走。确认勾选吗？",
+    egg_hatch_pudding:
+      "勾选「孵布丁史莱姆」前，请先去培育所确认当前状态。该模式不会自动点击「派遣」，孵好后请手动去培育所收取。确认勾选吗？",
+  };
+
   async function onToggle(taskId, checked) {
+    // 两个孵蛋项勾选前先提醒一次；点取消就不勾。
+    const tip = EGG_CONFIRM_TEXT[taskId];
+    if (checked && tip && !window.confirm(tip)) return;
     const next = await call("set_checked", taskId, checked);
     if (next) render(next);
     else refresh();

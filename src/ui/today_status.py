@@ -12,7 +12,7 @@ from src import config
 
 
 def _path() -> Path:
-    return Path(config.PROJECT_ROOT) / "data" / "ui_today_status.json"
+    return config.DATA_DIR / "ui_today_status.json"
 
 
 def load(date_text: str) -> dict[str, str]:

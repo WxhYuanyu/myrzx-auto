@@ -6,10 +6,21 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ASSETS_DIR = PROJECT_ROOT / "assets"
+# 打包成 exe 后：资源在 _MEIPASS（PyInstaller 解包目录），可写数据在 exe 同级目录。
+APP_RESOURCE_ROOT = (
+    Path(sys._MEIPASS) if getattr(sys, "frozen", False) else Path(__file__).resolve().parent.parent
+)
+APP_DATA_ROOT = (
+    Path(sys.executable).resolve().parent
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent.parent
+)
+
+PROJECT_ROOT = APP_RESOURCE_ROOT
+ASSETS_DIR = APP_RESOURCE_ROOT / "assets"
 TEMPLATES_DIR = ASSETS_DIR / "templates"
 TEMPLATE_MANIFEST = TEMPLATES_DIR / "manifest.json"
 DEFAULT_FIXTURE_DIR = PROJECT_ROOT / "tests" / "fixtures" / "walkthrough"
@@ -152,5 +163,7 @@ LIVE_UNKNOWN_RETRY = 5
 # 回放样本：实机循环把每步画面与规划判定存到项目下的 data/replay/，
 # 默认开启；设为 False 即关闭保存（不影响实际点击与停走逻辑）。
 REPLAY_RECORD_ENABLED = True
-REPLAY_DIR = PROJECT_ROOT / "data" / "replay"
+# 可写数据（日志、偏好、当日状态、回放）都放 exe 同级的 data/，不落进 _internal。
+DATA_DIR = APP_DATA_ROOT / "data"
+REPLAY_DIR = DATA_DIR / "replay"
 

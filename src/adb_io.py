@@ -7,18 +7,18 @@
 from __future__ import annotations
 
 import logging
+import os
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from shutil import which
 
+import cv2
 import numpy as np
 
 from src import config
-from src.vision.image import load_bgr
 
 logger = logging.getLogger("myrzx.adb")
 
@@ -65,26 +65,203 @@ class AdbDevice:
         return completed
 
 
+    def run_bytes(
+        self,
+        args: list[str],
+        *,
+        timeout: float = 20.0,
+        check: bool = True,
+    ) -> subprocess.CompletedProcess[bytes]:
+        """和 run() 一样，但不加 text=True：拿原始字节（exec-out 读 PNG 用）。"""
+        cmd = [self.adb_path, "-s", self.serial, *args]
+        logger.debug("adb: %s", " ".join(cmd))
+        try:
+            completed = subprocess.run(
+                cmd,
+                check=False,
+                capture_output=True,
+                timeout=timeout,
+                creationflags=_no_window_flag(),
+            )
+        except FileNotFoundError as exc:
+            raise AdbError(f"找不到 adb：{self.adb_path}") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise AdbError(f"adb 超时：{' '.join(args)}") from exc
+        if check and completed.returncode != 0:
+            raw = completed.stderr or completed.stdout or b""
+            err = raw.decode("utf-8", errors="replace").strip()
+            raise AdbError(f"adb {' '.join(args)} 失败：{err or completed.returncode}")
+        return completed
+
+
 def _no_window_flag() -> int:
     if sys.platform == "win32":
         return int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return 0
 
 
+ADB_PATH_HINT = (
+    "找不到 adb。请确认已安装 MuMu 模拟器，"
+    "或在程序同级的 data\\adb_path.txt 中填写 adb.exe 的完整路径。"
+)
+# 用户手填路径：程序同级 data/adb_path.txt，第一条非空、非 # 注释行。
+ADB_PATH_FILE = "adb_path.txt"
+
+# MuMu 安装目录里 adb.exe 的几种相对位置（注册表探测与盘符探测共用）。
+_ADB_RELATIVE_CANDIDATES = (
+    Path("nx_main") / "adb.exe",
+    Path("shell") / "adb.exe",
+    Path("adb.exe"),
+)
+
+
+def _clean_path_line(text: str) -> str:
+    """去掉首尾空白和成对的引号。"""
+    value = text.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return value
+
+
+def _adb_from_env() -> str | None:
+    raw = (os.environ.get("MYRZX_ADB_PATH") or "").strip()
+    if not raw:
+        return None
+    path = Path(_clean_path_line(raw))
+    return str(path) if path.is_file() else None
+
+
+def _adb_from_data_file() -> str | None:
+    """data/adb_path.txt：第一条非空、非注释行就是 adb.exe 的完整路径。"""
+    try:
+        text = (Path(config.DATA_DIR) / ADB_PATH_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        path = Path(_clean_path_line(line))
+        return str(path) if path.is_file() else None
+    return None
+
+
+def _existing(paths) -> str | None:
+    for raw in paths:
+        try:
+            path = Path(raw)
+            if path.is_file():
+                return str(path)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _adb_from_registry() -> str | None:
+    """Windows 注册表：找 DisplayName 含 MuMu 的卸载项，从安装目录推 adb.exe。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except Exception:  # noqa: BLE001 - 没有注册表就跳过
+        return None
+
+    roots = (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER)
+    subkeys = (
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    )
+    found: list[str] = []
+    for root in roots:
+        for subkey in subkeys:
+            try:
+                with winreg.OpenKey(root, subkey) as parent:
+                    count = winreg.QueryInfoKey(parent)[0]
+                    for index in range(count):
+                        try:
+                            name = winreg.EnumKey(parent, index)
+                            with winreg.OpenKey(parent, name) as entry:
+                                display = _registry_value(entry, "DisplayName", winreg)
+                                if not display or "mumu" not in str(display).lower():
+                                    continue
+                                for value_name in ("InstallLocation", "DisplayIcon"):
+                                    raw = _registry_value(entry, value_name, winreg)
+                                    found.extend(_adb_paths_near(raw))
+                        except OSError:
+                            continue
+            except OSError:
+                continue
+    return _existing(found)
+
+
+def _registry_value(key, name: str, winreg) -> str | None:
+    try:
+        value, _kind = winreg.QueryValueEx(key, name)
+    except OSError:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _adb_paths_near(raw: str | None) -> list[str]:
+    """从一个安装位置（目录或 exe 路径）出发，列出可能存在的 adb.exe。"""
+    if not raw:
+        return []
+    text = _clean_path_line(str(raw).split(",")[0])
+    if not text:
+        return []
+    base = Path(text)
+    if base.suffix:            # DisplayIcon 可能指向 exe
+        base = base.parent
+    out: list[str] = []
+    for root in (base, base.parent):
+        for relative in _ADB_RELATIVE_CANDIDATES:
+            out.append(str(root / relative))
+    return out
+
+
+def _adb_from_drive_scan() -> str | None:
+    """常见盘符 C~Z：MuMu 12 的几种默认安装位置。"""
+    if sys.platform != "win32":
+        return None
+    patterns = (
+        Path("Program Files") / "Netease" / "MuMu Player 12" / "nx_main" / "adb.exe",
+        Path("Program Files") / "Netease" / "MuMuPlayer-12.0" / "shell" / "adb.exe",
+        Path("Netease") / "MuMu Player 12" / "nx_main" / "adb.exe",
+        Path("MuMu Player 12") / "nx_main" / "adb.exe",
+    )
+    for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+        root = Path(f"{letter}:\\")
+        try:
+            if not root.exists():
+                continue
+        except OSError:
+            continue
+        found = _existing(str(root / pattern) for pattern in patterns)
+        if found:
+            return found
+    return None
+
+
 def find_adb_path() -> str:
-    configured = Path(config.ADB_PATH)
-    if configured.is_file():
-        return str(configured)
-    for raw in config.ADB_CANDIDATE_PATHS:
-        path = Path(raw)
-        if path.is_file():
-            return str(path)
+    """按「环境变量 → data/adb_path.txt → 配置 → 注册表 → 盘符 → PATH」找 adb.exe。"""
+    for probe in (_adb_from_env, _adb_from_data_file):
+        found = probe()
+        if found:
+            return found
+
+    found = _existing((config.ADB_PATH, *config.ADB_CANDIDATE_PATHS))
+    if found:
+        return found
+
+    for probe in (_adb_from_registry, _adb_from_drive_scan):
+        found = probe()
+        if found:
+            return found
+
     found = which("adb")
     if found:
         return found
-    raise AdbError(
-        "找不到 adb。请确认 MuMu 已安装，或在 src/config.py 里填写 ADB_PATH。"
-    )
+    raise AdbError(ADB_PATH_HINT)
 
 
 def _run_adb(
@@ -159,34 +336,32 @@ def connect_adb(serial: str | None = None) -> AdbDevice:
 
 
 class AdbFrameSource:
-    """通过 adb screencap 拉取当前游戏画面，返回 BGR 图。"""
+    """通过 adb exec-out 直接读 PNG 字节流，在内存里解码成 BGR 图。"""
 
     def __init__(self, device: AdbDevice, *, remote: str | None = None) -> None:
+        # remote 只为兼容旧调用保留：exec-out 不再写模拟器文件、也不用它。
         self.device = device
         self.remote = remote or config.ADB_SCREENCAP_REMOTE
-        self._local = Path(tempfile.gettempdir()) / "myrzx_screencap.png"
 
     def grab(self) -> np.ndarray:
         started = time.monotonic()
-        self.device.run(["shell", "screencap", "-p", self.remote])
+        completed = self.device.run_bytes(["exec-out", "screencap", "-p"])
+        raw = completed.stdout or b""
         captured = time.monotonic()
-        if self._local.exists():
-            try:
-                self._local.unlink()
-            except OSError:
-                pass
-        self.device.run(["pull", self.remote, str(self._local)])
-        pulled = time.monotonic()
-        if not self._local.is_file() or self._local.stat().st_size < 100:
-            raise AdbError("adb 截图失败：本地文件为空。")
-        image = load_bgr(self._local)
+        if len(raw) < 100:
+            raise AdbError("adb 截图失败：exec-out 返回为空。")
+        image = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        if image is None and b"\r\n" in raw:
+            # 少数 adb/系统组合会把 PNG 的换行改成 \r\n，去掉再解一次。
+            image = cv2.imdecode(np.frombuffer(raw.replace(b"\r\n", b"\n"), np.uint8), cv2.IMREAD_COLOR)
         decoded = time.monotonic()
+        if image is None:
+            raise AdbError("adb 截图失败：exec-out 返回的数据不是有效 PNG。")
         logger.info(
-            "截图耗时 %.2f 秒（screencap %.2f / pull %.2f / 解码 %.2f）",
+            "截图耗时 %.2f 秒（screencap %.2f / 解码 %.2f）",
             decoded - started,
             captured - started,
-            pulled - captured,
-            decoded - pulled,
+            decoded - captured,
         )
         return image
 

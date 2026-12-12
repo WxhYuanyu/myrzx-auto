@@ -19,6 +19,7 @@ WEEKLY_CRYSTAL_MINE = "weekly_crystal_mine"
 WEEKLY_FOREST_CASTLE = "weekly_forest_castle"
 WEEKLY_CHALLENGE = "weekly_challenge"
 EGG_HATCH_TASK_ID = "egg_hatch"
+EGG_HATCH_PUDDING_TASK_ID = "egg_hatch_pudding"
 EVENT_DOUBLE_MINE = "event_double_mine"
 EVENT_DOUBLE_SLIME = "event_double_slime"
 
@@ -131,6 +132,22 @@ def egg_hatch_item() -> CatalogItem:
     )
 
 
+def egg_hatch_pudding_item() -> CatalogItem:
+    return CatalogItem(
+        task_id=EGG_HATCH_PUDDING_TASK_ID,
+        name="孵布丁史莱姆",
+        kind="egg_hatch_pudding",
+        place="任意一座城的农场 · 培育室",
+        implemented=True,
+        note=(
+            "进培育室不点「派遣」；选蛋页点绿色筛选，只放绿框的布丁史莱姆蛋；"
+            "选蛋页没有这种蛋就直接收尾回城。孵好后请手动去培育所收取。"
+            "不点「装填」「收取」「抽蛋」「扫荡」「兑换」「战阵」。"
+            "和「自助孵蛋」互斥：同一时间只能勾一个。"
+        ),
+    )
+
+
 def sweep_2_11_3_item() -> CatalogItem:
     return CatalogItem(
         task_id=SWEEP_2_11_3_TASK_ID,
@@ -229,12 +246,17 @@ def all_catalog_items() -> tuple[CatalogItem, ...]:
         challenge_item(),
         sweep_2_11_3_item(),
         egg_hatch_item(),
+        egg_hatch_pudding_item(),
     ) + commissions + weekly_items() + event_items()
 
 
 def default_checked_ids() -> list[str]:
-    """默认勾选已可跑的日常（含购买商品）和两个周常；新装不默认勾「自助孵蛋」。"""
-    return [item.task_id for item in all_catalog_items() if item.task_id != EGG_HATCH_TASK_ID]
+    """默认勾选已可跑的日常（含购买商品）和两个周常；两个孵蛋项默认都不勾。"""
+    return [
+        item.task_id
+        for item in all_catalog_items()
+        if item.task_id not in {EGG_HATCH_TASK_ID, EGG_HATCH_PUDDING_TASK_ID}
+    ]
 
 
 def catalog_by_id() -> dict[str, CatalogItem]:

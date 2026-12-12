@@ -21,6 +21,7 @@ from src.tasks.daily_sweep import SweepState, first_recipe_for_sweep
 from src.ui.catalog import (
     PUDDING_TICKET_TASK_ID,
     SHOP_TASK_ID,
+    EGG_HATCH_PUDDING_TASK_ID,
     EGG_HATCH_TASK_ID,
     EVENT_DOUBLE_MINE,
     EVENT_DOUBLE_SLIME,
@@ -31,6 +32,7 @@ from src.ui.catalog import (
     all_catalog_items,
     catalog_by_id,
     commission_groups,
+    egg_hatch_pudding_item,
     event_items,
     pudding_item,
     sweep_2_11_3_item,
@@ -243,6 +245,9 @@ class TaskExecutor:
     def run_egg_hatch(self, should_stop: Callable[[], bool]) -> StepOutcome:
         raise NotImplementedError
 
+    def run_egg_hatch_pudding(self, should_stop: Callable[[], bool]) -> StepOutcome:
+        raise NotImplementedError
+
     def run_event_double_mine(self, should_stop: Callable[[], bool]) -> StepOutcome:
         raise NotImplementedError
 
@@ -273,6 +278,9 @@ class UiSession:
         self._status_probe = status_probe or probe_emulator_online
         prefs = load_preferences(preferences_path)
         self.checked: set[str] = set(prefs["checked"])
+        # 两个孵蛋项互斥：旧存档里同时有的话只留布丁史莱姆那项。
+        if EGG_HATCH_TASK_ID in self.checked and EGG_HATCH_PUDDING_TASK_ID in self.checked:
+            self.checked.discard(EGG_HATCH_TASK_ID)
         self.sweep_2_11_3_count = int(
             prefs.get("sweep_2_11_3_count", DEFAULT_SWEEP_2_11_3_COUNT)
         )
@@ -314,6 +322,11 @@ class UiSession:
             raise KeyError(f"未知任务：{task_id}")
         if checked:
             self.checked.add(task_id)
+            # 两个孵蛋项互斥：勾一个就取消另一个。
+            if task_id == EGG_HATCH_TASK_ID:
+                self.checked.discard(EGG_HATCH_PUDDING_TASK_ID)
+            elif task_id == EGG_HATCH_PUDDING_TASK_ID:
+                self.checked.discard(EGG_HATCH_TASK_ID)
         else:
             self.checked.discard(task_id)
         save_preferences(
@@ -425,6 +438,7 @@ class UiSession:
             WEEKLY_CRYSTAL_MINE,
             WEEKLY_CHALLENGE,
             EGG_HATCH_TASK_ID,
+            EGG_HATCH_PUDDING_TASK_ID,
             EVENT_DOUBLE_MINE,
             EVENT_DOUBLE_SLIME,
         }:
@@ -599,10 +613,27 @@ class UiSession:
         else:
             self.run_sequence()
 
+    def _current_egg_task(self) -> tuple[str, str] | None:
+        """当前勾选的孵蛋项：(task_id, kind)；两个都没勾返回 None。"""
+        if EGG_HATCH_PUDDING_TASK_ID in self.checked:
+            return EGG_HATCH_PUDDING_TASK_ID, "egg_hatch_pudding"
+        if EGG_HATCH_TASK_ID in self.checked:
+            return EGG_HATCH_TASK_ID, "egg_hatch"
+        return None
+
     def start_egg_hatch(self, *, background: bool = True) -> None:
-        """孵蛋页自己的「开始孵蛋」：只跑自助孵蛋，不扫城、不领奖。"""
+        """孵蛋页自己的「开始孵蛋」：只跑当前勾选的那一项，不扫城、不领奖。"""
         if self.run_status is RunStatus.RUNNING:
             return
+        current = self._current_egg_task()
+        if current is None:
+            self.add_log(
+                "孵蛋",
+                "待机",
+                "没有勾选孵蛋项目：先勾「自助孵蛋」或「孵布丁史莱姆」，再点开始。",
+            )
+            return
+        task_id = current[0]
         status = self.refresh_game_status()
         if not status.online:
             self.add_log(
@@ -614,7 +645,7 @@ class UiSession:
         self._stop.clear()
         self._error = None
         self.run_status = RunStatus.RUNNING
-        egg_status = self.task_status.get(EGG_HATCH_TASK_ID)
+        egg_status = self.task_status.get(task_id)
         if egg_status in {
             TaskStatus.FAILED,
             TaskStatus.SKIPPED,
@@ -623,7 +654,7 @@ class UiSession:
             TaskStatus.UNAVAILABLE,
             TaskStatus.RUNNING,
         }:
-            self.task_status[EGG_HATCH_TASK_ID] = TaskStatus.TODO
+            self.task_status[task_id] = TaskStatus.TODO
         if background:
             self._thread = threading.Thread(
                 target=self.run_egg_hatch_only, name="myrzx-ui-egg-hatch", daemon=True
@@ -633,10 +664,15 @@ class UiSession:
             self.run_egg_hatch_only()
 
     def run_egg_hatch_only(self) -> None:
-        """线程目标：只跑自助孵蛋这一项。"""
+        """线程目标：只跑当前勾选的那个孵蛋项。"""
         try:
-            item = catalog_by_id()[EGG_HATCH_TASK_ID]
-            self._run_one(EGG_HATCH_TASK_ID, item.name, "egg_hatch")
+            current = self._current_egg_task()
+            if current is None:
+                self.add_log("孵蛋", "待机", "没有勾选孵蛋项目，这次不跑。")
+                return
+            task_id, kind = current
+            item = catalog_by_id()[task_id]
+            self._run_one(task_id, item.name, kind)
         except Exception as exc:  # noqa: BLE001 - 窗口线程里不能把异常吞没成崩溃
             self._error = str(exc)
             self.add_log("系统", "失败", f"运行出错：{exc}")
@@ -732,12 +768,17 @@ class UiSession:
 
     def _run_sequence_body(self) -> None:
         catalog = catalog_by_id()
-        # 孵蛋排在最前面（勾了才跑）；孵蛋页自己的「开始孵蛋」不走这条。
-        if EGG_HATCH_TASK_ID in self.checked:
-            if not self._run_one(
-                EGG_HATCH_TASK_ID, catalog[EGG_HATCH_TASK_ID].name, "egg_hatch"
-            ):
+        # 孵蛋排在最前面（勾了才跑）；两个孵蛋项互斥，最多跑一个。
+        # 孵蛋页自己的「开始孵蛋」不走这条。
+        for egg_id, egg_kind in (
+            (EGG_HATCH_PUDDING_TASK_ID, "egg_hatch_pudding"),
+            (EGG_HATCH_TASK_ID, "egg_hatch"),
+        ):
+            if egg_id not in self.checked:
+                continue
+            if not self._run_one(egg_id, catalog[egg_id].name, egg_kind):
                 return
+            break
 
         # 周常：已接入的直接跑，未接入的明确提示后继续别的任务。
         for weekly in weekly_items():
@@ -844,6 +885,8 @@ class UiSession:
             outcome = executor.run_weekly_challenge(self.challenge_city, self.should_stop)
         elif kind == "egg_hatch":
             outcome = executor.run_egg_hatch(self.should_stop)
+        elif kind == "egg_hatch_pudding":
+            outcome = executor.run_egg_hatch_pudding(self.should_stop)
         elif kind == "event_double_mine":
             outcome = executor.run_event_double_mine(self.should_stop)
         elif kind == "event_double_slime":
@@ -1032,6 +1075,8 @@ class UiSession:
             bits.append("兑换布丁挑战券")
         if EGG_HATCH_TASK_ID in self.checked:
             bits.append("自助孵蛋")
+        if EGG_HATCH_PUDDING_TASK_ID in self.checked:
+            bits.append("孵布丁史莱姆")
         if SWEEP_2_11_3_TASK_ID in self.checked:
             bits.append("扫荡 2-11-3")
         if checked_commissions:
@@ -1117,6 +1162,7 @@ class UiSession:
             "commission_cap": cap,
             "shop": item_payload(shop),
             "egg_hatch": item_payload(catalog_by_id()[EGG_HATCH_TASK_ID]),
+            "egg_hatch_pudding": item_payload(catalog_by_id()[EGG_HATCH_PUDDING_TASK_ID]),
             "pudding": item_payload(pudding),
             "challenge": item_payload(catalog_by_id()[WEEKLY_CHALLENGE]),
             "sweep_2_11_3": dict(
@@ -1266,6 +1312,37 @@ class LiveTaskExecutor(TaskExecutor):
         except AdbError as exc:
             return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
         task = EggHatchTask(ocr=RapidOcrProvider())
+        recorder = ReplayRecorder(
+            directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
+            enabled=bool(config.REPLAY_RECORD_ENABLED),
+        )
+        result = run_live(
+            task,
+            AdbFrameSource(device).grab,
+            AdbClicker(device),
+            should_stop=should_stop,
+            replay_recorder=recorder,
+            timeout_sec=1800,
+        )
+        if result.status == "done":
+            shutil.rmtree(recorder.directory, ignore_errors=True)
+        if result.status == "paused":
+            return StepOutcome(status="paused", message=result.message)
+        if result.status == "done":
+            return StepOutcome(status="done", message=result.message)
+        return StepOutcome(status="failed", message=result.message)
+
+    def run_egg_hatch_pudding(self, should_stop: Callable[[], bool]) -> StepOutcome:
+        from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
+        from src.live import run_live
+        from src.tasks.egg_hatch import EggHatchTask
+        from src.vision.rapid_ocr import RapidOcrProvider
+
+        try:
+            device = connect_adb()
+        except AdbError as exc:
+            return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
+        task = EggHatchTask(ocr=RapidOcrProvider(), pudding_only=True)
         recorder = ReplayRecorder(
             directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
             enabled=bool(config.REPLAY_RECORD_ENABLED),

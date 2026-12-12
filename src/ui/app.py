@@ -7,7 +7,9 @@ from pathlib import Path
 from src.ui import log_cleanup
 from src.ui.session import RunStatus, UiSession
 
-ASSETS = Path(__file__).resolve().parents[2] / "assets" / "ui"
+from src import config
+
+ASSETS = config.ASSETS_DIR / "ui"
 INDEX = ASSETS / "index.html"
 
 

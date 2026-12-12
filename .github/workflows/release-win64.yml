@@ -1,0 +1,184 @@
+name: Release Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag"
+        required: false
+        default: "v1.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  APP_NAME: "牧羊人之心自动化助手"
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          $ErrorActionPreference = "Continue"
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-ocr.txt pyinstaller pillow
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
+          python -m pip show opencv-python *> $null
+          if ($LASTEXITCODE -eq 0) { python -m pip uninstall -y opencv-python }
+          python -c "import cv2, rapidocr_onnxruntime, webview, PIL; print('deps ok')"
+          if ($LASTEXITCODE -ne 0) { throw "dependency check failed" }
+
+      - name: Build exe
+        run: |
+          $ErrorActionPreference = "Stop"
+          $AppName = $env:APP_NAME
+          $BuildRoot = Join-Path $env:RUNNER_TEMP "build_exe"
+          if (Test-Path $BuildRoot) { Remove-Item -LiteralPath $BuildRoot -Recurse -Force }
+          New-Item -ItemType Directory -Path $BuildRoot -Force | Out-Null
+          Copy-Item -LiteralPath "main.py" -Destination $BuildRoot -Force
+          Copy-Item -LiteralPath "src" -Destination $BuildRoot -Recurse -Force
+          Copy-Item -LiteralPath "assets" -Destination $BuildRoot -Recurse -Force
+
+          $LogoPath = Join-Path $BuildRoot "assets\ui\logo.png"
+          $IconPath = Join-Path $BuildRoot "app.ico"
+          $IcoPy = Join-Path $env:RUNNER_TEMP "make_ico.py"
+          @(
+            "import sys",
+            "from PIL import Image",
+            "src, dst = sys.argv[1], sys.argv[2]",
+            "img = Image.open(src).convert('RGBA')",
+            "img.save(dst, format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])",
+            "print('ico ok:', dst)"
+          ) | Set-Content -LiteralPath $IcoPy -Encoding UTF8
+          python $IcoPy $LogoPath $IconPath
+          if ($LASTEXITCODE -ne 0) { throw "ico failed" }
+
+          Push-Location $BuildRoot
+          try {
+            python -m PyInstaller `
+              --noconfirm --clean --onedir --noconsole `
+              --name $AppName `
+              --icon "app.ico" `
+              --add-data "assets;assets" `
+              --collect-data rapidocr_onnxruntime `
+              --collect-data webview `
+              --hidden-import rapidocr_onnxruntime `
+              --hidden-import clr `
+              main.py
+            if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed: $LASTEXITCODE" }
+          }
+          finally {
+            Pop-Location
+          }
+
+          $DistDir = Join-Path $BuildRoot ("dist\{0}" -f $AppName)
+          $ExePath = Join-Path $DistDir ("{0}.exe" -f $AppName)
+          if (-not (Test-Path $ExePath)) { throw "exe not found: $ExePath" }
+
+          $SystemDll = Join-Path $env:SystemRoot "System32\msvcp140.dll"
+          $TargetDll = Join-Path $DistDir "_internal\msvcp140.dll"
+          if (Test-Path $SystemDll) {
+            if (-not (Test-Path (Split-Path -Parent $TargetDll))) {
+              New-Item -ItemType Directory -Path (Split-Path -Parent $TargetDll) -Force | Out-Null
+            }
+            Copy-Item -LiteralPath $SystemDll -Destination $TargetDll -Force
+            $ver = (Get-Item $TargetDll).VersionInfo.FileVersion
+            Write-Host ("msvcp140.dll replaced, version: {0}" -f $ver)
+          }
+          else {
+            Write-Warning "no $SystemDll, skip replace"
+          }
+
+          $ZipPath = Join-Path $env:GITHUB_WORKSPACE "myrzx-auto-win64.zip"
+          if (Test-Path $ZipPath) { Remove-Item -LiteralPath $ZipPath -Force }
+          $ZipPy = Join-Path $env:RUNNER_TEMP "make_zip.py"
+          @(
+            "import os, sys, zipfile",
+            "dist_dir, zip_path = sys.argv[1], sys.argv[2]",
+            "root = os.path.dirname(dist_dir)",
+            "with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zf:",
+            "    for base, dirs, files in os.walk(dist_dir):",
+            "        dirs.sort()",
+            "        for name in sorted(files):",
+            "            full = os.path.join(base, name)",
+            "            rel = os.path.relpath(full, root)",
+            "            zf.write(full, rel)",
+            "with zipfile.ZipFile(zip_path) as zf:",
+            "    names = zf.namelist()",
+            "tops = sorted({n.replace(chr(92), '/').split('/')[0] for n in names})",
+            "print('zip entries:', len(names), 'top-level:', tops)"
+          ) | Set-Content -LiteralPath $ZipPy -Encoding UTF8
+          python $ZipPy $DistDir $ZipPath
+          if ($LASTEXITCODE -ne 0) { throw "zip failed" }
+          Get-Item $ZipPath | Select-Object Name, Length | Format-List | Out-String | Write-Host
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $Tag = $env:INPUT_TAG
+          if (-not $Tag) {
+            if ($env:GITHUB_REF_TYPE -eq "tag") { $Tag = $env:GITHUB_REF_NAME } else { $Tag = "v1.0.0" }
+          }
+          $Repo = $env:GITHUB_REPOSITORY
+          $Zip = Join-Path $env:GITHUB_WORKSPACE "myrzx-auto-win64.zip"
+          $Notes = Join-Path $env:RUNNER_TEMP "release_notes.md"
+          $notesText = @(
+            '## 下载与使用（免装 Python）',
+            '1. 下载下方附件 `myrzx-auto-win64.zip` 并解压。',
+            '2. 打开解压后的 `牧羊人之心自动化助手` 文件夹，双击 `牧羊人之心自动化助手.exe` 启动桌面界面。',
+            '',
+            '## 运行前提',
+            '- Windows 10/11 64 位。',
+            '- MuMu 12 模拟器，游戏分辨率设为 **1080×1920（竖屏）**。',
+            '- 程序会自动探测 MuMu 12 的 `adb.exe`；若装在冷门目录，可在 `.exe` 同级的 `data\adb_path.txt` 里写一行 `adb.exe` 的完整路径。',
+            '- 首次运行如遇 Windows SmartScreen 提示，点「更多信息 → 仍要运行」即可。',
+            '',
+            '## 当前支持',
+            '- 每日委托（按高/中/低档扫城）、购买商品、兑换布丁挑战券、扫荡 2-11-3',
+            '- 周常：结晶矿洞、林中古堡、挑战赛',
+            '- 活动：双倍矿洞、双倍粘液',
+            '- 孵蛋：自助孵蛋、孵布丁史莱姆（互斥，不派遣）'
+          ) -join "`n"
+          [IO.File]::WriteAllText($Notes, $notesText + "`n", (New-Object Text.UTF8Encoding($false)))
+          $Title = "$Tag 牧羊人之心自动化助手（Windows 绿色版）"
+
+          $releases = gh api "repos/$Repo/releases" --paginate | ConvertFrom-Json
+          foreach ($r in @($releases)) {
+            if ($r.tag_name -eq $Tag -and $r.draft) {
+              Write-Host "deleting existing draft release id $($r.id) for $Tag"
+              gh api -X DELETE "repos/$Repo/releases/$($r.id)"
+              if ($LASTEXITCODE -ne 0) { throw "delete draft failed" }
+            }
+          }
+          $ErrorActionPreference = "Continue"
+          gh release view $Tag --repo $Repo --json tagName *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+          if ($exists) {
+            Write-Host "release $Tag already published; uploading asset and updating notes"
+            gh release upload $Tag $Zip --repo $Repo --clobber
+            if ($LASTEXITCODE -ne 0) { throw "upload failed" }
+            gh release edit $Tag --repo $Repo --title $Title --notes-file $Notes --draft=false --latest
+            if ($LASTEXITCODE -ne 0) { throw "edit failed" }
+          }
+          else {
+            gh release create $Tag $Zip --repo $Repo --target main --title $Title --notes-file $Notes --latest
+            if ($LASTEXITCODE -ne 0) { throw "create failed" }
+          }
+          gh release view $Tag --repo $Repo --json url,tagName,isDraft,isLatest,assets

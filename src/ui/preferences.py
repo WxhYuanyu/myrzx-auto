@@ -12,8 +12,9 @@ DEFAULT_SWEEP_2_11_3_COUNT = 10
 DEFAULT_CHALLENGE_CITY = "王城莉莉托斯"
 CHALLENGE_CITIES = ("王城莉莉托斯", "莉安湖", "北赛拉姆", "南赛拉姆", "浪人岬")
 
-ROOT = Path(__file__).resolve().parents[2]
-PREFERENCES_DIR = ROOT / "data"
+from src import config
+
+PREFERENCES_DIR = config.DATA_DIR
 PREFERENCES_PATH = PREFERENCES_DIR / "ui_preferences.json"
 
 

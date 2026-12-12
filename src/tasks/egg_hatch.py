@@ -10,6 +10,7 @@ from typing import Any
 import cv2
 import numpy as np
 
+from src import config
 from src.tasks.base import PlannedAction, StepResult, TaskBase
 from src.tasks.phase import Phase
 from src.tasks import verbs
@@ -145,6 +146,60 @@ def _same_frame(a: np.ndarray, b: np.ndarray, tol: float = 8.0) -> bool:
     return float(np.abs(small_a - small_b).mean()) <= tol
 
 
+def _best_in_card_bgr(
+    task: Any, image: np.ndarray, template_id: str, box: Box
+) -> float:
+    """在卡片里用彩色（BGR）模板匹配打分；到阈值给分数，否则 0.0。
+
+    和 _best_in_card 的区别：不转灰度，颜色不同的同轮廓蛋不会误命中。
+    """
+    spec = task.by_id.get(template_id)
+    if spec is None:
+        return 0.0
+    template = getattr(spec, "image_bgr", None)
+    if template is None or getattr(template, "size", 0) == 0:
+        return 0.0
+    x, y = int(box.x), int(box.y)
+    crop = image[y : y + int(box.h), x : x + int(box.w)]
+    if crop.size == 0:
+        return 0.0
+
+    best = 0.0
+    for scale in spec.scales or (1.0,):
+        tmpl = template
+        if scale != 1.0:
+            tmpl = cv2.resize(
+                template,
+                None,
+                fx=float(scale),
+                fy=float(scale),
+                interpolation=cv2.INTER_AREA,
+            )
+        if tmpl.shape[0] > crop.shape[0] or tmpl.shape[1] > crop.shape[1]:
+            continue
+        result = cv2.matchTemplate(crop, tmpl, cv2.TM_CCOEFF_NORMED)
+        if result.size == 0:
+            continue
+        best = max(best, float(result.max()))
+
+    threshold = config.MATCH_THRESHOLD if spec.threshold is None else spec.threshold
+    return float(best) if best >= threshold else 0.0
+
+
+def pick_pudding_slime_egg(task: Any, image: np.ndarray) -> Box | None:
+    """选蛋页上分数最高的那张「绿框 + 布丁史莱姆」卡；没有返回 None。"""
+    best_box: Box | None = None
+    best_score = 0.0
+    for box in egg_cards(image):
+        if card_frame_color(image, box) != "green":
+            continue
+        score = _best_in_card_bgr(task, image, "egg_banned_fire_cream", box)
+        if score > best_score:
+            best_score = score
+            best_box = box
+    return best_box
+
+
 class EggHatchTask(TaskBase):
     """「自助孵蛋」：城里→农场→培育室→自动派遣→一颗一颗放蛋→回牧场→出门。
 
@@ -153,7 +208,7 @@ class EggHatchTask(TaskBase):
 
     name = "egg_hatch"
 
-    def __init__(self, specs=None, ocr=None) -> None:
+    def __init__(self, specs=None, ocr=None, pudding_only: bool = False) -> None:
         super().__init__()
         self.specs = list(specs) if specs is not None else load_templates()
         self.by_id = templates_by_id(self.specs)
@@ -172,6 +227,14 @@ class EggHatchTask(TaskBase):
         self.exiting = False            # 巢位页上没空巢了，进入收尾
         self.placed = 0
         self._exit_sent = False
+        self.at_left = False                  # 已经划到最左边的巢
+        self.left_prev_image: np.ndarray | None = None
+        self.pudding_only = pudding_only   # 布丁史莱姆模式：只放绿框布丁蛋，绝不派遣
+        if pudding_only:
+            # 培育室里跳过「派遣」，选蛋页直接点绿色筛选（白色筛选会混进别的蛋）。
+            self.dispatched = True
+            self.color = "green"
+            self.white_done = True
 
     # 进培育室的路上不能被共用导航抢先点「出门」。
     def maybe_leave_ranch(self, image_bgr, clf=None):
@@ -223,6 +286,26 @@ class EggHatchTask(TaskBase):
 
     def _click_at(self, clf, x: int, y: int, label: str, message: str) -> StepResult:
         action = PlannedAction(kind="click", label=label, x=x, y=y, message=message)
+        return StepResult(
+            scene=clf.scene or Scene.UNKNOWN,
+            reason=clf.reason,
+            matches=list(clf.matches),
+            action=action,
+            status="continue",
+            message=action.brief(),
+        )
+
+    def _swipe_to_left_edge(self, clf) -> StepResult:
+        """划到最左边（看最左边的巢）：手指从左往右推 (250,700) → (900,700)。"""
+        action = PlannedAction(
+            kind="swipe",
+            label="往右划到最左边",
+            x=SWIPE_TO[0],
+            y=SWIPE_TO[1],
+            x2=SWIPE_FROM[0],
+            y2=SWIPE_FROM[1],
+            message="先把培育室画面划到最左边（手指从 (250,700) 推到 (900,700)），从最左边的巢开始看。",
+        )
         return StepResult(
             scene=clf.scene or Scene.UNKNOWN,
             reason=clf.reason,
@@ -301,6 +384,8 @@ class EggHatchTask(TaskBase):
 
         # 弹框 → 是（只认「自动派遣」标题，不点「否」）
         if prompt is not None:
+            if self.pudding_only:
+                return self._wait(clf, "禁止派遣", "布丁史莱姆模式不允许点击派遣确认框。")
             yes = self._require(image_bgr, "shop_yes")
             if yes is None:
                 return self._wait(clf, "等待派遣确认", "派遣弹框上没认到「是」，先等下一帧。")
@@ -340,6 +425,14 @@ class EggHatchTask(TaskBase):
                 clf.scene, clf, [nests], nests,
                 "培育室底部点「派遣」，只点这一次，后面弹框点「是」。",
             )
+        # 进培育室先划到最左边，从最左边的巢开始放；连续两帧一样就当已经到底，当帧继续找空巢。
+        if not self.at_left:
+            if self.left_prev_image is not None and _same_frame(self.left_prev_image, image_bgr):
+                self.at_left = True
+                self.left_prev_image = None
+            else:
+                self.left_prev_image = image_bgr
+                return self._swipe_to_left_edge(clf)
         empty = find_empty_nest(self, image_bgr)
         if empty is not None:
             self.picking = True
@@ -370,6 +463,20 @@ class EggHatchTask(TaskBase):
                 clf, x, y, f"{name}筛选",
                 f"先点上方{name}筛选钮（{x},{y}），下一帧再选卡。不点蛋、不点「装填」。",
             )
+        if self.pudding_only:
+            box = pick_pudding_slime_egg(self, image_bgr)
+            if box is not None:
+                self.placed += 1
+                return self._click_at(
+                    clf, box.x + box.w // 2, box.y + box.h // 2, "布丁史莱姆蛋",
+                    "点这张绿框的布丁史莱姆蛋卡放进空巢。点完会自己回巢位页。",
+                )
+            self.exiting = True
+            return self._click_result(
+                clf.scene, clf, [picker], picker,
+                "选蛋页没有布丁史莱姆蛋：点右上返回回巢位页，然后收尾回牧场。不回退普通白/绿蛋。",
+            )
+
         box = pick_egg(self, image_bgr, self.color)
         if box is not None:
             self.placed += 1

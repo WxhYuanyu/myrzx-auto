@@ -11,7 +11,9 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-DATA_DIR = Path(__file__).resolve().parents[2] / "data"
+from src import config
+
+DATA_DIR = config.DATA_DIR
 
 CATEGORIES = ("replay", "ui_run", "find_live")
 DEFAULT_KEEP_RECENT = 3

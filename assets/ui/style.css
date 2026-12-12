@@ -351,6 +351,12 @@ nav { display: flex; flex-direction: column; gap: 7px; }
 .toolbar { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 14px; flex-shrink: 0; gap: 16px; flex-wrap: wrap; }
 .toolbar h1 { font-size: 26px; }
 
+.note.warn {
+  background: #fff4e0;
+  color: #8a4b00;
+  border-color: #e0a03a;
+}
+
 .note {
   background: var(--active-soft);
   color: var(--active-dark);
@@ -732,8 +738,12 @@ nav { display: flex; flex-direction: column; gap: 7px; }
 #page-egg {
   overflow-y: auto;
   padding-right: 4px;
+  padding-bottom: 12px;      /* 滚到底部时卡片阴影不贴边被截 */
   scrollbar-width: thin;
   scrollbar-color: #c9b48c #f2e6cc;
+}
+#page-egg > section {
+  flex-shrink: 0;            /* 内容多于一张卡片时别把「不会放的蛋」压扁，撑出高度才能滚动 */
 }
 .shop .challenge-city {
   display: inline-flex;

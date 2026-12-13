@@ -1314,7 +1314,8 @@ class LiveTaskExecutor(TaskExecutor):
             replay_recorder=recorder,
             timeout_sec=3600,
         )
-        if result.status == "done":
+        # 有委托失败跳过就别删回放：留着截图排查失败原因。
+        if result.status == "done" and not task.sweep.failed_ids:
             shutil.rmtree(recorder.directory, ignore_errors=True)
         return sweep_outcome_from_live(
             result.status,

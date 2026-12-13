@@ -13,7 +13,7 @@ from dataclasses import replace
 from src.tasks.base import PlannedAction, StepResult
 from src.tasks.phase import Phase
 from src.tasks import grid, navigation, verbs
-from src.tasks.locations import LANGREN
+from src.tasks.locations import LANGREN, NAN_SERAM
 from src.tasks.scroll import BAG_ITEM_REGION, ListScroll, cell_signature
 from src import config
 from src.tasks.stage_flag_pick import (
@@ -4468,9 +4468,16 @@ def step_find_1_19(task, image, clf):
 
 
 def step_travel_langren(task, image, clf):
-    """纳尔本接完 → 去浪人岬。只换导航目标，走地图交给公共寻路。"""
+    """纳尔本接完 → 先去南赛拉姆刷一次地区图视角，再回浪人岬。走路交给公共寻路。"""
     task.travel_place = LANGREN
-    if navigation.in_city(task, image) and navigation.city_is_target(task, image, clf):
+    if not task.step_armed:
+        # 先在同一个城去一次南赛拉姆「探险→回程」，把地区图视角刷回默认，再出发去浪人岬。
+        task.refresh_view_place = NAN_SERAM
+        task.refresh_view_explored = False
+        task.step_armed = True
+    if task.refresh_view_place is None and (
+        navigation.in_city(task, image) and navigation.city_is_target(task, image, clf)
+    ):
         return ADVANCE
     return _wait(
         task,

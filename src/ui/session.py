@@ -673,6 +673,9 @@ class UiSession:
             return self._game_status
 
     def start(self, *, background: bool = True) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            self.add_log("系统", "待机", "上一步还在收尾，稍后再点")
+            return
         if self.run_status is RunStatus.RUNNING:
             return
         # 开始前新鲜检查；未连接则保持待机，不进跑任务序列。
@@ -714,6 +717,9 @@ class UiSession:
 
     def start_egg_hatch(self, *, background: bool = True) -> None:
         """孵蛋页自己的「开始孵蛋」：只跑当前勾选的那一项，不扫城、不领奖。"""
+        if self._thread is not None and self._thread.is_alive():
+            self.add_log("系统", "待机", "上一步还在收尾，稍后再点")
+            return
         if self.run_status is RunStatus.RUNNING:
             return
         current = self._current_egg_task()
@@ -779,6 +785,9 @@ class UiSession:
 
     def start_explore_team(self, *, background: bool = True) -> None:
         """探索队页自己的「开始探索队」：只派三支小队，不扫城、不领奖、不进今日状态。"""
+        if self._thread is not None and self._thread.is_alive():
+            self.add_log("系统", "待机", "上一步还在收尾，稍后再点")
+            return
         if self.run_status is RunStatus.RUNNING:
             return
         if all(name == DEFAULT_EXPLORE_TEAM for name in self.explore_teams.values()):
@@ -857,6 +866,9 @@ class UiSession:
 
     def start_event(self, *, background: bool = True) -> None:
         """活动页自己的「开始活动」：只跑已勾选的活动，不扫城、不领奖、不跑日常周常。"""
+        if self._thread is not None and self._thread.is_alive():
+            self.add_log("系统", "待机", "上一步还在收尾，稍后再点")
+            return
         if self.run_status is RunStatus.RUNNING:
             return
         status = self.refresh_game_status()

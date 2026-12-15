@@ -61,6 +61,15 @@
         status: "todo",
         status_label: "待执行",
       },
+      seram_star_coin: {
+        id: "seram_star_coin",
+        name: "购买赛拉姆之星硬币",
+        place: "图3 北赛拉姆 赛拉姆之星",
+        goods: ["赛拉姆之星硬币"],
+        checked: true,
+        status: "todo",
+        status_label: "待执行",
+      },
       egg_hatch: {
         id: "egg_hatch",
         name: "自助孵蛋",
@@ -137,6 +146,13 @@
       `<div class="goods">北赛拉姆 3-B → 兑换 → 前 4 行各兑一次</div>`;
   }
 
+  function renderSeramStarCoin(item) {
+    if (!item) return;
+    qs("#seram-star-card").innerHTML =
+      `<div class="row">${checkButton(item)}<div class="meta"><div class="name">${escapeHtml(item.name)}</div><div class="place">${escapeHtml(item.place || "")}</div></div>${statusBadge(item)}</div>` +
+      `<div class="goods">北赛拉姆地图划到最右 → 赛拉姆之星 → 硬币「+」→ 买到买空</div>`;
+  }
+
   function renderChallenge(data) {
     const item = data.challenge;
     if (!item) return;
@@ -156,6 +172,63 @@
         if (next) render(next);
       });
     }
+  }
+
+  const EXPLORE_TEAM_NAMES = ["A", "B", "C"];
+
+  function renderExplore(data) {
+    const explore = data.explore;
+    const box = qs("#explore-rows");
+    if (!explore || !box) return;
+    // 按钮状态先更新：下拉框有焦点时下面的 return 会跳过重画，不能连状态一起跳过。
+    const exploreStart = qs("#btn-explore-start");
+    const exploreStop = qs("#btn-explore-stop");
+    const exploreRunning = data.run_status === "running";
+    if (exploreStart) {
+      exploreStart.disabled = exploreRunning;
+      exploreStart.classList.toggle("is-running", exploreRunning);
+      exploreStart.textContent = exploreRunning ? "运行中…" : "开始探索队";
+    }
+    if (exploreStop) {
+      exploreStop.disabled = !exploreRunning;
+      exploreStop.classList.toggle("enabled", exploreRunning);
+    }
+    const explorePill = qs("#explore-pill");
+    if (explorePill) {
+      const label = exploreRunning ? "运行中" : data.run_status === "paused" ? "已暂停" : "待机";
+      explorePill.className = pillClass(data.run_status);
+      const span = explorePill.querySelector(".label");
+      if (span) span.textContent = label;
+    }
+    // 500ms 轮询会重画：下拉框正展开时先不重画，否则会把展开项收掉。
+    const active = document.activeElement;
+    if (active && active.id && active.id.indexOf("explore-team-select-") === 0) {
+      return;
+    }
+    const options = explore.options || [];
+    const teams = explore.teams || {};
+    box.innerHTML = EXPLORE_TEAM_NAMES.map((name) => {
+      const current = teams[name] || "不派";
+      const opts = options
+        .map(
+          (value) =>
+            `<option value="${escapeHtml(value)}"${value === current ? " selected" : ""}>${escapeHtml(value)}</option>`
+        )
+        .join("");
+      return (
+        `<div class="explore-row"><span class="explore-team">小队${name}</span>` +
+        `<select class="explore-select" id="explore-team-select-${name}">${opts}</select></div>`
+      );
+    }).join("");
+    EXPLORE_TEAM_NAMES.forEach((name) => {
+      const select = qs("#explore-team-select-" + name);
+      if (!select) return;
+      select.addEventListener("change", async () => {
+        const next = await call("set_explore_team", name, select.value);
+        if (next) render(next);
+        else refresh();
+      });
+    });
   }
 
   function renderSweep(sweep) {
@@ -203,6 +276,7 @@
       `委托进度 ${data.commission_done}/${data.commission_cap} · 绿色已完成表示已经领到奖励`;
     renderShop(data.shop);
     renderPudding(data.pudding);
+    renderSeramStarCoin(data.seram_star_coin);
     renderChallenge(data);
     renderSweep(data.sweep_2_11_3);
     renderCommissionToggle(data.groups);
@@ -286,6 +360,9 @@
     qs("#home-desc").textContent = data.hero_desc || "";
     qs("#home-shop-status").textContent = data.shop ? data.shop.status_label : "待执行";
     qs("#home-pudding-status").textContent = data.pudding ? data.pudding.status_label : "待执行";
+    qs("#home-seram-star-status").textContent = data.seram_star_coin
+      ? data.seram_star_coin.status_label
+      : "待执行";
     qs("#home-sweep-status").textContent = data.sweep_2_11_3
       ? data.sweep_2_11_3.status_label
       : "待执行";
@@ -312,12 +389,19 @@
     if (detailEl) detailEl.textContent = gameDetail || "请先打开 MuMu 并进入游戏。";
     const start = qs("#btn-start");
     const pause = qs("#btn-pause");
+    const stop = qs("#btn-stop");
     const running = data.run_status === "running";
+    const paused = data.run_status === "paused";
     start.disabled = running;
     start.classList.toggle("is-running", running);
     start.textContent = running ? "运行中…" : "一键开始";
     pause.disabled = !running;
     pause.classList.toggle("enabled", running);
+    // 「停止」：运行中、已暂停都能点；待机灰掉。
+    if (stop) {
+      stop.disabled = !(running || paused);
+      stop.classList.toggle("enabled", running || paused);
+    }
   }
 
   function renderLogs(data) {
@@ -515,6 +599,7 @@
     renderWeekly(data);
     renderEvent(data);
     renderEgg(data);
+    renderExplore(data);
     renderLogs(data);
     updateCleanupButton();
   }
@@ -564,6 +649,10 @@
       const next = await call("pause");
       if (next) render(next);
     });
+    qs("#btn-stop").addEventListener("click", async () => {
+      const next = await call("stop");
+      if (next) render(next);
+    });
     qs("#btn-event-start").addEventListener("click", async () => {
       const next = await call("start_event");
       if (next) render(next);
@@ -577,6 +666,14 @@
       if (next) render(next);
     });
     qs("#btn-egg-stop").addEventListener("click", async () => {
+      const next = await call("pause");
+      if (next) render(next);
+    });
+    qs("#btn-explore-start").addEventListener("click", async () => {
+      const next = await call("start_explore_team");
+      if (next) render(next);
+    });
+    qs("#btn-explore-stop").addEventListener("click", async () => {
       const next = await call("pause");
       if (next) render(next);
     });

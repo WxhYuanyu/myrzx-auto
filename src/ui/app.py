@@ -32,6 +32,14 @@ class UiApi:
     def set_challenge_city(self, city: str) -> dict:
         return self.session.set_challenge_city(str(city))
 
+    def set_explore_team(self, team: str, map_name: str) -> dict:
+        return self.session.set_explore_team(str(team), str(map_name))
+
+    def start_explore_team(self) -> dict:
+        # 探索队页自己的开关：只派三支小队，不扫城、不领奖。
+        self.session.start_explore_team(background=True)
+        return self.session.snapshot()
+
     def set_all_commissions_checked(self, checked: bool) -> dict:
         self.session.set_all_commissions_checked(bool(checked))
         return self.session.snapshot()
@@ -53,6 +61,11 @@ class UiApi:
 
     def pause(self) -> dict:
         self.session.pause()
+        return self.session.snapshot()
+
+    def stop(self) -> dict:
+        # 直接停：不留在「已暂停」，回到待机。
+        self.session.stop()
         return self.session.snapshot()
 
     def get_cleanup_info(self) -> dict:

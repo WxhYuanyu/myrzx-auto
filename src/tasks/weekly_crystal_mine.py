@@ -1,6 +1,6 @@
 """周常「结晶矿洞」：和林中古堡同一套清层流程，只换层名、层数、小怪/矿物模板和进入方式。
 
-矿洞的层名是「矿坑N层」，一共 7 层；矿物当古堡的箱子用（点开找「开采」），
+矿洞的层名是「矿坑N层」，一共打 6 层；矿物当古堡的箱子用（点开找「开采」），
 小怪点开找「驱赶」。其它（换层、战斗、领奖、驱赶的位置判断）全部沿用 weekly_castle。
 """
 
@@ -24,9 +24,9 @@ class WeeklyCrystalMineTask(WeeklyCastleTask):
 
     FLOOR_PREFIX = "矿坑"                 # 「矿坑N层」
     TEXT_FLOOR_WORD = "矿坑"              # OCR 找层名用的词
-    LAST_LAYER = 7
+    LAST_LAYER = 6
     # 每层要打的个数：矿物算一个
-    LAYER_COUNT = {1: 1, 2: 2, 3: 1, 4: 2, 5: 1, 6: 2, 7: 1}
+    LAYER_COUNT = {1: 1, 2: 2, 3: 1, 4: 2, 5: 1, 6: 2}
     # 每层小怪模板：5 层、7 层没有小怪；矿洞不退回 find_monsters
     MONSTER_TEMPLATES = {
         1: ("mine_mon_L1_1",),
@@ -44,7 +44,7 @@ class WeeklyCrystalMineTask(WeeklyCastleTask):
         6: ("mine_ore_L6_1",),
         7: ("mine_ore_L7_1",),
     }
-    DONE_MESSAGE = "7 层打完，矿洞结束。"
+    DONE_MESSAGE = "6 层打完，矿洞结束。"
     LEAVE_DONE_MESSAGE = "已回到地区图，周常「结晶矿洞」结束。"
     WORLD_TARGET_ID = "world_nan_seram"
     ENTRY_ID = "mine_entrance"

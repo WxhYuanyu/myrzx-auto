@@ -866,3 +866,34 @@ nav { display: flex; flex-direction: column; gap: 7px; }
   display: block;
   border-radius: 8px;
 }
+
+/* 探索队：三行小队 + 下拉 */
+.explore-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.explore-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: rgba(255, 253, 245, 0.86);
+  border: 1.5px solid var(--outline-soft);
+  border-radius: 12px;
+}
+.explore-row .explore-team {
+  min-width: 64px;
+  font-weight: 700;
+  color: var(--wood-dark);
+  font-size: 13.5px;
+}
+.explore-row select {
+  padding: 4px 8px;
+  border: 1.5px solid var(--outline);
+  border-radius: 8px;
+  background: #fffdf5;
+  font: inherit;
+  font-size: 13.5px;
+}

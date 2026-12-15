@@ -12,6 +12,19 @@ DEFAULT_SWEEP_2_11_3_COUNT = 10
 DEFAULT_CHALLENGE_CITY = "王城莉莉托斯"
 CHALLENGE_CITIES = ("王城莉莉托斯", "莉安湖", "北赛拉姆", "南赛拉姆", "浪人岬")
 
+# 探索队三队各自派哪张图。默认「不派」。
+EXPLORE_TEAM_NAMES = ("A", "B", "C")
+DEFAULT_EXPLORE_TEAM = "不派"
+EXPLORE_TEAM_OPTIONS = (
+    "不派",
+    "破败仓库",
+    "断崖幽谷",
+    "神秘森林",
+    "幽影雨林",
+    "无垠沙漠",
+    "禁军岗哨",
+)
+
 from src import config
 
 PREFERENCES_DIR = config.DATA_DIR
@@ -33,6 +46,7 @@ def default_preferences() -> dict:
         "known_ids": list(catalog_by_id()),
         "sweep_2_11_3_count": DEFAULT_SWEEP_2_11_3_COUNT,
         "challenge_city": DEFAULT_CHALLENGE_CITY,
+        "explore_teams": {name: DEFAULT_EXPLORE_TEAM for name in EXPLORE_TEAM_NAMES},
     }
 
 
@@ -60,6 +74,7 @@ def load_preferences(path: Path | None = None) -> dict:
         "known_ids": list(known),
         "sweep_2_11_3_count": _clean_count(raw.get("sweep_2_11_3_count")),
         "challenge_city": _clean_city(raw.get("challenge_city")),
+        "explore_teams": _clean_explore_teams(raw.get("explore_teams")),
     }
 
 
@@ -69,11 +84,22 @@ def _clean_city(value) -> str:
     return text if text in CHALLENGE_CITIES else DEFAULT_CHALLENGE_CITY
 
 
+def _clean_explore_teams(value) -> dict[str, str]:
+    """三队各派哪张图：不在可选值里的一律回退「不派」。"""
+    raw = value if isinstance(value, dict) else {}
+    teams = {}
+    for name in EXPLORE_TEAM_NAMES:
+        text = str(raw.get(name) or "").strip()
+        teams[name] = text if text in EXPLORE_TEAM_OPTIONS else DEFAULT_EXPLORE_TEAM
+    return teams
+
+
 def save_preferences(
     checked: list[str],
     path: Path | None = None,
     sweep_2_11_3_count: int | None = None,
     challenge_city: str | None = None,
+    explore_teams: dict[str, str] | None = None,
 ) -> Path:
     target = path or PREFERENCES_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -84,11 +110,17 @@ def save_preferences(
         sweep_2_11_3_count = old["sweep_2_11_3_count"]
     if challenge_city is None:
         challenge_city = old.get("challenge_city", DEFAULT_CHALLENGE_CITY)
+    if explore_teams is None:
+        explore_teams = old.get("explore_teams")
+        # 老文件没有这个键：沿用默认三队「不派」。
+        if explore_teams is None:
+            explore_teams = {name: DEFAULT_EXPLORE_TEAM for name in EXPLORE_TEAM_NAMES}
     payload = {
         "checked": [task_id for task_id in checked if task_id in catalog_by_id()],
         "known_ids": known,
         "sweep_2_11_3_count": _clean_count(sweep_2_11_3_count),
         "challenge_city": _clean_city(challenge_city),
+        "explore_teams": _clean_explore_teams(explore_teams),
     }
     target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return target

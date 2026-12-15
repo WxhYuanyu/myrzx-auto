@@ -14,6 +14,7 @@ from src.tasks.shop_buy import SHOP_ITEMS
 
 SHOP_TASK_ID = "shop"
 PUDDING_TICKET_TASK_ID = "pudding_ticket"
+SERAM_STAR_COIN_TASK_ID = "seram_star_coin"
 SWEEP_2_11_3_TASK_ID = "sweep_2_11_3"
 WEEKLY_CRYSTAL_MINE = "weekly_crystal_mine"
 WEEKLY_FOREST_CASTLE = "weekly_forest_castle"
@@ -99,6 +100,22 @@ def pudding_item() -> CatalogItem:
     )
 
 
+def seram_star_coin_item() -> CatalogItem:
+    return CatalogItem(
+        task_id=SERAM_STAR_COIN_TASK_ID,
+        name="购买赛拉姆之星硬币",
+        kind="seram_star_coin",
+        place="图3 北赛拉姆 赛拉姆之星",
+        goods=("赛拉姆之星硬币",),
+        implemented=True,
+        note=(
+            "北赛拉姆地区图划到最右点「赛拉姆之星」→ 右下带「+」的硬币按钮 → "
+            "列表「购买」→「是」→ 关「获得物品」→ 重复到买空 → 右上返回 → 左下「离开」。"
+            "金币不够不另外处理。不点「兑换」。"
+        ),
+    )
+
+
 def challenge_item() -> CatalogItem:
     """日常挑战赛：内部 id 仍叫 weekly_challenge，用户已有的勾选和选城不会丢。"""
     return CatalogItem(
@@ -170,7 +187,7 @@ def weekly_items() -> tuple[CatalogItem, ...]:
             name="结晶矿洞",
             kind="weekly",
             implemented=True,
-            note="每周可独立启用。没有难度、次数或队伍设置。流程：大地图长按南赛拉姆→城里「探险」→地区图长按「结晶矿洞」→矿坑 1~7 层，小怪点「驱逐」、矿物点「开采」，第 7 层打完停。",
+            note="每周可独立启用。没有难度、次数或队伍设置。流程：大地图长按南赛拉姆→城里「探险」→地区图长按「结晶矿洞」→矿坑 1~6 层，小怪点「驱逐」、矿物点「开采」，第 6 层打完停。",
         ),
         CatalogItem(
             task_id=WEEKLY_FOREST_CASTLE,
@@ -243,6 +260,7 @@ def all_catalog_items() -> tuple[CatalogItem, ...]:
     return (
         shop_item(),
         pudding_item(),
+        seram_star_coin_item(),
         challenge_item(),
         sweep_2_11_3_item(),
         egg_hatch_item(),

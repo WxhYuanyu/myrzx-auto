@@ -6363,6 +6363,482 @@
       "notes": "双倍矿洞第 10 层左侧的红矿：带红色晶体的灰色岩块整块裁切，四周留了背景。只在这一屏用。2026-12-09 实机直裁。",
       "width": 460,
       "height": 208
+    },
+{
+      "id": "explore_team_button",
+      "file": "explore_team_button.png",
+      "source": "ai-handoff/done/explore-team-shots/region.png",
+      "crop": [
+        815,
+        1808,
+        1045,
+        1898
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "探索队按钮",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "地区图右下角「探索队」按钮（与「回程」「矿洞」并排）。点它打开探索队页面，不点「回程」「矿洞」。",
+      "width": 230,
+      "height": 90
+    },
+{
+      "id": "explore_team_tab_a",
+      "file": "explore_team_tab_a.png",
+      "source": "ai-handoff/done/explore-team-shots/home.png",
+      "crop": [
+        35,
+        440,
+        345,
+        525
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "小队A",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队页面顶部小队 A 的页签（未派出时写「待配置」）。",
+      "width": 310,
+      "height": 85
+    },
+{
+      "id": "explore_team_tab_b",
+      "file": "explore_team_tab_b.png",
+      "source": "ai-handoff/done/explore-team-shots/home.png",
+      "crop": [
+        385,
+        440,
+        695,
+        525
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "小队B",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队页面顶部小队 B 的页签（未派出时写「待配置」）。",
+      "width": 310,
+      "height": 85
+    },
+{
+      "id": "explore_team_tab_c",
+      "file": "explore_team_tab_c.png",
+      "source": "ai-handoff/done/explore-team-shots/home.png",
+      "crop": [
+        735,
+        440,
+        1045,
+        525
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "小队C",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队页面顶部小队 C 的页签（未派出时写「待配置」）。",
+      "width": 310,
+      "height": 85
+    },
+{
+      "id": "explore_team_leader_slot",
+      "file": "explore_team_leader_slot.png",
+      "source": "data/replay/20261215-094936-661309/step-0011.png",
+      "crop": [
+        506,
+        756,
+        582,
+        849
+      ],
+      "roi": [
+        0.407,
+        0.354,
+        0.611,
+        0.469
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "队长空位",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "破败仓库实机截图重裁的队长空位：只含橙色箭头，贴着深色描边外沿裁，不带「队长」牌、背景和「要求等级」底座；只在队长位 roi 内识别。点它弹魔物列表选队长。",
+      "width": 76,
+      "height": 93
+    },
+{
+      "id": "explore_team_member_slot",
+      "file": "explore_team_member_slot.png",
+      "source": "ai-handoff/done/explore-team-shots/leader-set.png",
+      "crop": [
+        204,
+        720,
+        270,
+        804
+      ],
+      "roi": [
+        0.139,
+        0.344,
+        0.88,
+        0.448
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "队员空位",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "选好队长后空着的队员位（橙色箭头 + 「要求等级:N」）。点它弹魔物列表选队员。",
+      "width": 66,
+      "height": 84
+    },
+{
+      "id": "explore_team_list_title",
+      "file": "explore_team_list_title.png",
+      "source": "ai-handoff/done/explore-team-shots/list-leader.png",
+      "crop": [
+        322,
+        334,
+        650,
+        414
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "魔物列表标题「等级不低于」",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "魔物列表顶部标题的前五个字。只认「等级不低于」，不带后面的数字（队长/队员要求的等级每张地图不同）。",
+      "width": 328,
+      "height": 80
+    },
+{
+      "id": "explore_team_go",
+      "file": "explore_team_go.png",
+      "source": "ai-handoff/done/explore-team-shots/ready.png",
+      "crop": [
+        905,
+        1495,
+        1045,
+        1585
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "出发",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "三只都选好后右下角出现的「出发」。会花面包并把队伍派出去，自动化里只在确认无误时点。",
+      "width": 140,
+      "height": 90
+    },
+{
+      "id": "explore_team_exploring",
+      "file": "explore_team_exploring.png",
+      "source": "data/replay/20261215-103918-869453/step-0026.png",
+      "crop": [
+        20,
+        580,
+        223,
+        634
+      ],
+      "roi": [
+        0.01,
+        0.29,
+        0.25,
+        0.345
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "正在探索",
+      "click_target": false,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "出发后页面左上角状态字「正在探索」四个字；只裁这四个字，不带后面的地图名、左右背景。只在左上 roi 内识别。",
+      "width": 203,
+      "height": 54
+    },
+{
+      "id": "explore_team_map_warehouse",
+      "file": "explore_team_map_warehouse.png",
+      "source": "ai-handoff/done/explore-team-shots/maps-1.png",
+      "crop": [
+        654,
+        1158,
+        1073,
+        1439
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "破败仓库卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队下方地图卡片「破败仓库」（消耗 62 / 4 小时）。",
+      "width": 419,
+      "height": 281
+    },
+{
+      "id": "explore_team_map_valley",
+      "file": "explore_team_map_valley.png",
+      "source": "ai-handoff/done/explore-team-shots/maps-3.png",
+      "crop": [
+        591,
+        1158,
+        1024,
+        1439
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "断崖幽谷卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队下方地图卡片「断崖幽谷」（消耗 85 / 7 小时）。",
+      "width": 433,
+      "height": 281
+    },
+{
+      "id": "explore_team_map_mystic_forest",
+      "file": "explore_team_map_mystic_forest.png",
+      "source": "ai-handoff/done/explore-team-shots/maps-7.png",
+      "crop": [
+        18,
+        1158,
+        451,
+        1439
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "神秘森林卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队下方地图卡片「神秘森林」（消耗 90 / 8 小时）。",
+      "width": 433,
+      "height": 281
+    },
+{
+      "id": "explore_team_map_rainforest",
+      "file": "explore_team_map_rainforest.png",
+      "source": "ai-handoff/done/explore-team-shots/maps-rainforest.png",
+      "crop": [
+        322,
+        1148,
+        778,
+        1402
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "幽影雨林卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "地区图探索队下方地图卡片「幽影雨林」（消耗 90 / 8 小时），在「甲板」与「森林战场」之间。",
+      "width": 456,
+      "height": 254
+    },
+{
+      "id": "explore_team_map_desert",
+      "file": "explore_team_map_desert.png",
+      "source": "ai-handoff/done/explore-team-shots/maps-12.png",
+      "crop": [
+        82,
+        1158,
+        515,
+        1439
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "无垠沙漠卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队下方地图卡片「无垠沙漠」（消耗 90 / 8 小时）。",
+      "width": 433,
+      "height": 281
+    },
+{
+      "id": "explore_team_map_outpost",
+      "file": "explore_team_map_outpost.png",
+      "source": "ai-handoff/done/explore-team-shots/maps-14.png",
+      "crop": [
+        628,
+        1158,
+        1061,
+        1439
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "禁军岗哨卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队下方地图卡片「禁军岗哨」（消耗 90 / 8 小时）。",
+      "width": 433,
+      "height": 281
+    },
+{
+      "id": "explore_team_map_abandoned_mine",
+      "file": "explore_team_map_abandoned_mine.png",
+      "source": "ai-handoff/done/explore-team-shots/home.png",
+      "crop": [
+        16,
+        1158,
+        459,
+        1439
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "废弃矿洞卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队下方地图卡片「废弃矿洞」（消耗 20 / 1 小时），卡片行第一张。",
+      "width": 443,
+      "height": 281
+    },
+{
+      "id": "explore_team_map_lumber_forest",
+      "file": "explore_team_map_lumber_forest.png",
+      "source": "ai-handoff/done/explore-team-shots/home.png",
+      "crop": [
+        463,
+        1158,
+        896,
+        1439
+      ],
+      "scene": null,
+      "role": "click_only",
+      "label": "伐木森林卡片",
+      "click_target": true,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索队下方地图卡片「伐木森林」（消耗 36 / 2 小时），卡片行第二张。",
+      "width": 433,
+      "height": 281
+    },
+{
+      "id": "seram_star_map_name",
+      "file": "seram_star_map_name.png",
+      "source": "tmp/capture_seram_star/01-map.png",
+      "crop": [
+        724,
+        960,
+        954,
+        1003
+      ],
+      "roi": [
+        0.62,
+        0.47,
+        0.94,
+        0.55
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "赛拉姆之星地名",
+      "click_target": false,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "北赛拉姆地区地图上「赛拉姆之星→」地名文字，只带字和箭头，不带建筑背景。",
+      "width": 230,
+      "height": 43
+    },
+{
+      "id": "seram_star_hall_title",
+      "file": "seram_star_hall_title.png",
+      "source": "tmp/capture_seram_star/04-star-hall.png",
+      "crop": [
+        175,
+        229,
+        631,
+        327
+      ],
+      "roi": [
+        0.1,
+        0.09,
+        0.65,
+        0.2
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "赛拉姆之星标题",
+      "click_target": false,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "赛拉姆之星大厅顶部红蓝横幅上的「赛拉姆之星」标题字。",
+      "width": 456,
+      "height": 98
+    },
+{
+      "id": "seram_star_coin_item",
+      "file": "seram_star_coin_item.png",
+      "source": "tmp/capture_seram_star/05-coin-list.png",
+      "crop": [
+        192,
+        628,
+        565,
+        673
+      ],
+      "roi": [
+        0.13,
+        0.3,
+        0.59,
+        0.38
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "赛拉姆之星硬币×5",
+      "click_target": false,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "购买列表第一行的「赛拉姆之星硬币×5」文字，不带价格和可购数量。",
+      "width": 373,
+      "height": 45
     }
   ],
   "notes": "旧模板多从 tests/fixtures/screens 的局部裁切图取得；类型1全程在 tests/fixtures/walkthrough；类型2交物品在 tests/fixtures/turn_in；类型3多场战斗在 tests/fixtures/multi_battle。带 scales 的全分辨率模板只扫列出的尺度。喳喳布林入侵按屏幕原文。任何模板都不用于点击「扫荡」。"

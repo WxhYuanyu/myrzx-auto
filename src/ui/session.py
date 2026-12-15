@@ -20,6 +20,7 @@ from src.diagnostics.replay import ReplayRecorder
 from src.tasks.daily_sweep import SweepState, first_recipe_for_sweep
 from src.ui.catalog import (
     PUDDING_TICKET_TASK_ID,
+    SERAM_STAR_COIN_TASK_ID,
     SHOP_TASK_ID,
     EGG_HATCH_PUDDING_TASK_ID,
     EGG_HATCH_TASK_ID,
@@ -35,6 +36,7 @@ from src.ui.catalog import (
     egg_hatch_pudding_item,
     event_items,
     pudding_item,
+    seram_star_coin_item,
     sweep_2_11_3_item,
     SWEEP_2_11_3_TASK_ID,
     runnable_commissions,
@@ -46,7 +48,10 @@ from src.ui import today_status
 from src.ui.preferences import (
     CHALLENGE_CITIES,
     DEFAULT_CHALLENGE_CITY,
+    DEFAULT_EXPLORE_TEAM,
     DEFAULT_SWEEP_2_11_3_COUNT,
+    EXPLORE_TEAM_NAMES,
+    EXPLORE_TEAM_OPTIONS,
     load_preferences,
     save_preferences,
 )
@@ -136,6 +141,8 @@ class StepOutcome:
     failed_ids: tuple[str, ...] = ()
     skipped_ids: tuple[str, ...] = ()
     absent_ids: tuple[str, ...] = ()
+    # 探索队：哪几队没派成、各自原因（键是队名 "A"/"B"/"C"）。
+    failed_reasons: dict[str, str] = field(default_factory=dict)
     # 整轮是怎么停的（live 的 done / paused / halted / stuck / timeout ...），只用于日志措辞。
     stop_reason: str = ""
     # 整轮停下时卡住、还没做完的那一条（用于区分「跳过继续」和「整轮停止」）。
@@ -230,6 +237,10 @@ class TaskExecutor:
     def run_claim(self, should_stop: Callable[[], bool]) -> StepOutcome:
         raise NotImplementedError
 
+    def discard_paused_sweep(self) -> None:
+        """丢掉暂停时留下的扫城进度（默认没有，测试里的假执行器不用实现）。"""
+        return None
+
     def run_sweep_2_11_3(self, count: int, should_stop: Callable[[], bool]) -> StepOutcome:
         raise NotImplementedError
 
@@ -257,6 +268,16 @@ class TaskExecutor:
     def run_pudding_ticket(self, should_stop: Callable[[], bool]) -> StepOutcome:
         raise NotImplementedError
 
+    def run_seram_star_coin(self, should_stop: Callable[[], bool]) -> StepOutcome:
+        raise NotImplementedError
+
+    def run_explore_team(
+        self,
+        teams: dict[str, str],
+        should_stop: Callable[[], bool],
+    ) -> StepOutcome:
+        raise NotImplementedError
+
 
 class UiSession:
     def __init__(
@@ -278,13 +299,16 @@ class UiSession:
         self._status_probe = status_probe or probe_emulator_online
         prefs = load_preferences(preferences_path)
         self.checked: set[str] = set(prefs["checked"])
-        # 两个孵蛋项互斥：旧存档里同时有的话只留布丁史莱姆那项。
-        if EGG_HATCH_TASK_ID in self.checked and EGG_HATCH_PUDDING_TASK_ID in self.checked:
-            self.checked.discard(EGG_HATCH_TASK_ID)
+        self.checked.discard(EGG_HATCH_TASK_ID)
+        self.checked.discard(EGG_HATCH_PUDDING_TASK_ID)
         self.sweep_2_11_3_count = int(
             prefs.get("sweep_2_11_3_count", DEFAULT_SWEEP_2_11_3_COUNT)
         )
         self.challenge_city = str(prefs.get("challenge_city", DEFAULT_CHALLENGE_CITY))
+        self.explore_teams = dict(
+            prefs.get("explore_teams")
+            or {name: DEFAULT_EXPLORE_TEAM for name in EXPLORE_TEAM_NAMES}
+        )
         self.run_status = RunStatus.IDLE
         self.task_status: dict[str, TaskStatus] = {
             item.task_id: TaskStatus.TODO for item in all_catalog_items()
@@ -298,6 +322,8 @@ class UiSession:
         self._sweep_logged_failed: set[str] = set()
         self.logs: list[LogEntry] = []
         self._stop = threading.Event()
+        self._stopping = False           # 这次是「停止」而不是「暂停」：收尾直接回待机
+        self._resuming = False           # 这次是暂停后「继续」：跳掉已经跑过的项
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self._error: str | None = None
@@ -334,6 +360,7 @@ class UiSession:
             path=self._preferences_path,
             sweep_2_11_3_count=self.sweep_2_11_3_count,
             challenge_city=self.challenge_city,
+            explore_teams=self.explore_teams,
         )
 
     def set_sweep_2_11_3_count(self, count: int) -> dict:
@@ -350,6 +377,7 @@ class UiSession:
             path=self._preferences_path,
             sweep_2_11_3_count=value,
             challenge_city=self.challenge_city,
+            explore_teams=self.explore_teams,
         )
         return self.snapshot()
 
@@ -364,6 +392,25 @@ class UiSession:
             path=self._preferences_path,
             sweep_2_11_3_count=self.sweep_2_11_3_count,
             challenge_city=name,
+            explore_teams=self.explore_teams,
+        )
+        return self.snapshot()
+
+    def set_explore_team(self, team: str, map_name: str) -> dict:
+        """设置探索队某一队派哪张图（固定七个选项之一），并落盘。"""
+        name = str(team or "").strip().upper()
+        if name not in EXPLORE_TEAM_NAMES:
+            return self.snapshot()
+        target = str(map_name or "").strip()
+        if target not in EXPLORE_TEAM_OPTIONS:
+            return self.snapshot()
+        self.explore_teams[name] = target
+        save_preferences(
+            self.checked_ids(),
+            path=self._preferences_path,
+            sweep_2_11_3_count=self.sweep_2_11_3_count,
+            challenge_city=self.challenge_city,
+            explore_teams=self.explore_teams,
         )
         return self.snapshot()
 
@@ -381,6 +428,7 @@ class UiSession:
             path=self._preferences_path,
             sweep_2_11_3_count=self.sweep_2_11_3_count,
             challenge_city=self.challenge_city,
+            explore_teams=self.explore_teams,
         )
 
     def checked_ids(self) -> list[str]:
@@ -433,6 +481,7 @@ class UiSession:
         if task_id in {
             SHOP_TASK_ID,
             PUDDING_TICKET_TASK_ID,
+            SERAM_STAR_COIN_TASK_ID,
             SWEEP_2_11_3_TASK_ID,
             WEEKLY_FOREST_CASTLE,
             WEEKLY_CRYSTAL_MINE,
@@ -542,6 +591,46 @@ class UiSession:
                         self.task_status[self.current_task_id] = TaskStatus.PAUSED
                 self.add_log("系统", "已暂停", "已请求立即暂停，不会等整条委托跑完。")
 
+    def stop(self) -> None:
+        """立即停止本次运行：不留在「已暂停」，直接回待机。"""
+        self._stopping = True
+        self._stop.set()
+        alive = self._thread is not None and self._thread.is_alive()
+        with self._lock:
+            if self.run_status is RunStatus.RUNNING or alive:
+                # 线程还没退出（运行中，或刚暂停、正等这一步收尾）：交给线程收尾时回待机，
+                # 这里别抢先 settle，否则线程随后返回 paused 又会把状态改回「已暂停」。
+                self.add_log("系统", "正在停止", "已请求停止，当前这一步退出后回到待机。")
+                return
+            # 线程已经结束或本来待机：直接收尾。
+            self._settle_stopped()
+
+    def _settle_stopped(self) -> None:
+        """停止收尾：回待机、清当前项、未完成的回到待执行并写盘。"""
+        self._stopping = False
+        self._resuming = False
+        if self._executor is not None:
+            self._executor.discard_paused_sweep()
+        self._reset_unfinished_tasks()
+        self._stop_timer()
+        self.current_task_id = None
+        self.run_status = RunStatus.IDLE
+        self._persist_today_status()
+
+    def _reset_unfinished_tasks(self) -> None:
+        """失败/跳过/未出现/暂停/不可用/正在跑的项回到待执行；已完成、待领取保留。"""
+        for task_id, status in list(self.task_status.items()):
+            if status in {
+                TaskStatus.FAILED,
+                TaskStatus.SKIPPED,
+                TaskStatus.ABSENT,
+                TaskStatus.PAUSED,
+                TaskStatus.UNAVAILABLE,
+                TaskStatus.RUNNING,
+            }:
+                if self.task_status[task_id] is not TaskStatus.CLAIM:
+                    self.task_status[task_id] = TaskStatus.TODO
+
     def refresh_game_status(self) -> GameStatus:
         """同步做一次新鲜检查（一键开始门禁用）。"""
         status = self._status_probe()
@@ -596,17 +685,19 @@ class UiSession:
             )
             return
         resuming = self.run_status is RunStatus.PAUSED
+        self._resuming = resuming
+        self._stopping = False
         self._stop.clear()
         self._error = None
         self.run_status = RunStatus.RUNNING
         # 暂停后继续：接着累计；从待机开始：清零重计。
         self._start_timer(reset=not resuming)
         self._ever_ran = True
-        # 重新开始时，未完成的条目回到待执行，已完成/待领取保留。
-        for task_id, status in list(self.task_status.items()):
-            if status in {TaskStatus.FAILED, TaskStatus.SKIPPED, TaskStatus.ABSENT, TaskStatus.PAUSED, TaskStatus.UNAVAILABLE, TaskStatus.RUNNING}:
-                if self.task_status[task_id] is not TaskStatus.CLAIM:
-                    self.task_status[task_id] = TaskStatus.TODO
+        if not resuming:
+            # 从待机开始：未完成的条目回到待执行（已完成/待领取保留），旧扫城进度也丢掉。
+            self._reset_unfinished_tasks()
+            if self._executor is not None:
+                self._executor.discard_paused_sweep()
         if background:
             self._thread = threading.Thread(target=self.run_sequence, name="myrzx-ui-run", daemon=True)
             self._thread.start()
@@ -642,6 +733,7 @@ class UiSession:
                 status.detail if status.detail else OFFLINE_HINT,
             )
             return
+        self._stopping = False
         self._stop.clear()
         self._error = None
         self.run_status = RunStatus.RUNNING
@@ -679,8 +771,66 @@ class UiSession:
             self.run_status = RunStatus.IDLE
         finally:
             self.current_task_id = None
-            if self.run_status is RunStatus.RUNNING:
+            if self._stopping:
+                self._settle_stopped()
+            elif self.run_status is RunStatus.RUNNING:
                 self.run_status = RunStatus.IDLE
+            self._stopping = False    # 别把停止标记留到下一次运行
+
+    def start_explore_team(self, *, background: bool = True) -> None:
+        """探索队页自己的「开始探索队」：只派三支小队，不扫城、不领奖、不进今日状态。"""
+        if self.run_status is RunStatus.RUNNING:
+            return
+        if all(name == DEFAULT_EXPLORE_TEAM for name in self.explore_teams.values()):
+            self.add_log("探索队", "待机", "三队都选了「不派」，这次不跑。")
+            return
+        status = self.refresh_game_status()
+        if not status.online:
+            self.add_log(
+                "系统",
+                "待机",
+                status.detail if status.detail else OFFLINE_HINT,
+            )
+            return
+        self._stopping = False
+        self._stop.clear()
+        self._error = None
+        self.run_status = RunStatus.RUNNING
+        if background:
+            self._thread = threading.Thread(
+                target=self.run_explore_team_only, name="myrzx-ui-explore-team", daemon=True
+            )
+            self._thread.start()
+        else:
+            self.run_explore_team_only()
+
+    def run_explore_team_only(self) -> None:
+        """线程目标：只跑探索队（三支小队各派一张图）。"""
+        try:
+            self.add_log("探索队", "正在执行", "开始执行。")
+            teams = dict(self.explore_teams)
+            outcome = self._require_executor().run_explore_team(teams, self._stop.is_set)
+            for team in outcome.failed_ids:
+                self.add_log(
+                    "探索队", "失败", f"小队{team}：没派成。{outcome.failed_reasons.get(team, '')}"
+                )
+            if outcome.status == "done":
+                self.add_log("探索队", "已完成", outcome.message or "三支小队都派好了。")
+            elif outcome.status == "paused":
+                self.add_log("探索队", "已暂停", outcome.message or "已暂停。")
+            else:
+                self.add_log("探索队", "失败", outcome.message or "探索队没派成。")
+        except Exception as exc:  # noqa: BLE001 - 窗口线程里不能把异常吞没成崩溃
+            self._error = str(exc)
+            self.add_log("系统", "失败", f"运行出错：{exc}")
+            self.run_status = RunStatus.IDLE
+        finally:
+            self.current_task_id = None
+            if self._stopping:
+                self._settle_stopped()
+            elif self.run_status is RunStatus.RUNNING:
+                self.run_status = RunStatus.IDLE
+            self._stopping = False    # 别把停止标记留到下一次运行
 
     def _run_checked_events(self) -> None:
         """跑已勾选的活动：已接入的直接跑，未接入的明确提示后继续别的任务。"""
@@ -689,6 +839,8 @@ class UiSession:
                 self._finish_paused()
                 return
             if event.task_id not in self.checked:
+                continue
+            if self._skip_when_resuming(event.task_id):
                 continue
             if event.implemented:
                 if event.task_id == EVENT_DOUBLE_MINE:
@@ -715,6 +867,7 @@ class UiSession:
                 status.detail if status.detail else OFFLINE_HINT,
             )
             return
+        self._stopping = False
         self._stop.clear()
         self._error = None
         self.run_status = RunStatus.RUNNING
@@ -748,8 +901,11 @@ class UiSession:
             self.run_status = RunStatus.IDLE
         finally:
             self.current_task_id = None
-            if self.run_status is RunStatus.RUNNING:
+            if self._stopping:
+                self._settle_stopped()
+            elif self.run_status is RunStatus.RUNNING:
                 self.run_status = RunStatus.IDLE
+            self._stopping = False    # 别把停止标记留到下一次运行
 
     def run_sequence(self) -> None:
         """购买商品 → 已勾选委托扫城 → 有待领取则一起领奖。周常未接入只提示。"""
@@ -763,8 +919,22 @@ class UiSession:
             self.current_task_id = None
             # 出错时 except 已经把状态改成 IDLE，这里也要停表，否则「本次用时」会一直涨。
             self._stop_timer()
-            if self.run_status is RunStatus.RUNNING:
+            if self._stopping:
+                self._settle_stopped()
+            elif self.run_status is RunStatus.RUNNING:
                 self.run_status = RunStatus.IDLE
+            self._stopping = False    # 别把停止标记留到下一次运行
+            self._resuming = False
+
+    def _skip_when_resuming(self, task_id: str) -> bool:
+        """暂停后继续：这一项之前已经跑过就不是「待执行/正在跑/暂停中」，跳过它。"""
+        if not self._resuming:
+            return False
+        return self.task_status.get(task_id) not in {
+            TaskStatus.TODO,
+            TaskStatus.RUNNING,
+            TaskStatus.PAUSED,
+        }
 
     def _run_sequence_body(self) -> None:
         catalog = catalog_by_id()
@@ -776,6 +946,8 @@ class UiSession:
         ):
             if egg_id not in self.checked:
                 continue
+            if self._skip_when_resuming(egg_id):
+                break            # 继续时这一项已经跑过：另一个孵蛋项也不跑（互斥）
             if not self._run_one(egg_id, catalog[egg_id].name, egg_kind):
                 return
             break
@@ -786,6 +958,8 @@ class UiSession:
                 self._finish_paused()
                 return
             if weekly.task_id not in self.checked:
+                continue
+            if self._skip_when_resuming(weekly.task_id):
                 continue
             if weekly.implemented:
                 if weekly.task_id == WEEKLY_CRYSTAL_MINE:
@@ -810,23 +984,37 @@ class UiSession:
             self._finish_paused()
             return
 
-        if SHOP_TASK_ID in self.checked:
+        if SHOP_TASK_ID in self.checked and not self._skip_when_resuming(SHOP_TASK_ID):
             if not self._run_one(SHOP_TASK_ID, catalog[SHOP_TASK_ID].name, "shop"):
                 return
 
-        if PUDDING_TICKET_TASK_ID in self.checked:
+        if PUDDING_TICKET_TASK_ID in self.checked and not self._skip_when_resuming(
+            PUDDING_TICKET_TASK_ID
+        ):
             if not self._run_one(
                 PUDDING_TICKET_TASK_ID, catalog[PUDDING_TICKET_TASK_ID].name, "pudding"
             ):
                 return
 
-        if WEEKLY_CHALLENGE in self.checked:
+        if SERAM_STAR_COIN_TASK_ID in self.checked and not self._skip_when_resuming(
+            SERAM_STAR_COIN_TASK_ID
+        ):
+            if not self._run_one(
+                SERAM_STAR_COIN_TASK_ID,
+                catalog[SERAM_STAR_COIN_TASK_ID].name,
+                "seram_star_coin",
+            ):
+                return
+
+        if WEEKLY_CHALLENGE in self.checked and not self._skip_when_resuming(WEEKLY_CHALLENGE):
             if not self._run_one(
                 WEEKLY_CHALLENGE, catalog[WEEKLY_CHALLENGE].name, "weekly_challenge"
             ):
                 return
 
-        if SWEEP_2_11_3_TASK_ID in self.checked:
+        if SWEEP_2_11_3_TASK_ID in self.checked and not self._skip_when_resuming(
+            SWEEP_2_11_3_TASK_ID
+        ):
             if not self._run_one(
                 SWEEP_2_11_3_TASK_ID,
                 catalog[SWEEP_2_11_3_TASK_ID].name,
@@ -835,12 +1023,25 @@ class UiSession:
                 return
 
         allowed = self.allowed_commission_ids()
+        skipped_all_done = False
+        if allowed and self._resuming:
+            pending = [
+                quest_id
+                for quest_id in allowed
+                if self.task_status.get(quest_id)
+                in {TaskStatus.TODO, TaskStatus.RUNNING, TaskStatus.PAUSED}
+            ]
+            if not pending:
+                allowed = frozenset()      # 已勾选的委托都跑过了：继续时不再扫
+                skipped_all_done = True
         if allowed:
             if self.should_stop():
                 self._finish_paused()
                 return
             if not self._run_sweep(allowed):
                 return
+        elif skipped_all_done:
+            self.add_log("每日委托", "已跳过", "已勾选的委托暂停前都跑过了，接着跑不再扫城。")
         elif any(item.kind == "commission" and item.task_id in self.checked for item in all_catalog_items()):
             self.add_log("每日委托", "已跳过", "没有已勾选且可跑的委托。")
 
@@ -860,6 +1061,10 @@ class UiSession:
         self.add_log("系统", "待机", "本轮已结束。")
 
     def _finish_paused(self) -> None:
+        if self._stopping:
+            # 这次是停止：不留「已暂停」，直接待机。
+            self._settle_stopped()
+            return
         self._stop_timer()
         self.run_status = RunStatus.PAUSED
         if self.current_task_id and self.task_status.get(self.current_task_id) is TaskStatus.RUNNING:
@@ -875,6 +1080,8 @@ class UiSession:
             outcome = executor.run_shop(self.should_stop)
         elif kind == "pudding":
             outcome = executor.run_pudding_ticket(self.should_stop)
+        elif kind == "seram_star_coin":
+            outcome = executor.run_seram_star_coin(self.should_stop)
         elif kind == "sweep_2_11_3":
             outcome = executor.run_sweep_2_11_3(self.sweep_2_11_3_count, self.should_stop)
         elif kind == "weekly_castle":
@@ -956,9 +1163,11 @@ class UiSession:
     def _run_sweep(self, allowed: frozenset[str]) -> bool:
         self._sweep_allowed = allowed
         self._sweep_current = None
-        self._sweep_logged_running.clear()
-        self._sweep_logged_done.clear()
-        self._sweep_logged_failed.clear()
+        if not self._resuming:
+            # 继续扫城时别清：已经记过的「待领取」「失败」不要重复写日志。
+            self._sweep_logged_running.clear()
+            self._sweep_logged_done.clear()
+            self._sweep_logged_failed.clear()
         # 不提前标「正在执行」：赶路/看板阶段还没接取任何委托，
         # 具体哪一条在跑由执行器每帧报的进度决定。
         self.current_task_id = None
@@ -1072,14 +1281,18 @@ class UiSession:
             recipe for recipe in runnable_commissions() if recipe.quest_id in self.checked
         ]
         pudding = pudding_item()
+        seram_star_coin = seram_star_coin_item()
         sweep_task = sweep_2_11_3_item()
         shop_checked = SHOP_TASK_ID in self.checked
         pudding_checked = PUDDING_TICKET_TASK_ID in self.checked
+        seram_star_coin_checked = SERAM_STAR_COIN_TASK_ID in self.checked
         bits = []
         if shop_checked:
             bits.append("购买商品")
         if pudding_checked:
             bits.append("兑换布丁挑战券")
+        if seram_star_coin_checked:
+            bits.append("购买赛拉姆之星硬币")
         if EGG_HATCH_TASK_ID in self.checked:
             bits.append("自助孵蛋")
         if EGG_HATCH_PUDDING_TASK_ID in self.checked:
@@ -1171,12 +1384,17 @@ class UiSession:
             "egg_hatch": item_payload(catalog_by_id()[EGG_HATCH_TASK_ID]),
             "egg_hatch_pudding": item_payload(catalog_by_id()[EGG_HATCH_PUDDING_TASK_ID]),
             "pudding": item_payload(pudding),
+            "seram_star_coin": item_payload(seram_star_coin),
             "challenge": item_payload(catalog_by_id()[WEEKLY_CHALLENGE]),
             "sweep_2_11_3": dict(
                 item_payload(sweep_task), count=self.sweep_2_11_3_count
             ),
             "sweep_2_11_3_count": self.sweep_2_11_3_count,
             "challenge_city": self.challenge_city,
+            "explore": {
+                "teams": dict(self.explore_teams),
+                "options": list(EXPLORE_TEAM_OPTIONS),
+            },
             "challenge_cities": list(CHALLENGE_CITIES),
             "groups": groups,
             "weeklies": [item_payload(item) for item in weekly_items()],
@@ -1190,7 +1408,16 @@ class UiSession:
 
 
 class LiveTaskExecutor(TaskExecutor):
-    """接到现有 --live / --shop / --claim 流程。构造时不连模拟器。"""
+    """真正连 ADB 的执行器，接到现有 --live / --shop / --claim 流程。
+
+    构造时不连模拟器；暂停时把扫城进度留着，继续时接上。
+    """
+
+    def __init__(self) -> None:
+        self._paused_sweep = None      # 暂停时存下来的 SweepState
+
+    def discard_paused_sweep(self) -> None:
+        self._paused_sweep = None
 
     def run_shop(self, should_stop: Callable[[], bool]) -> StepOutcome:
         from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
@@ -1264,6 +1491,37 @@ class LiveTaskExecutor(TaskExecutor):
             return StepOutcome(status="done", message=result.message)
         return StepOutcome(status="failed", message=result.message)
 
+    def run_seram_star_coin(self, should_stop: Callable[[], bool]) -> StepOutcome:
+        from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
+        from src.live import run_live
+        from src.tasks.seram_star_coin import SeramStarCoinTask
+        from src.vision.rapid_ocr import RapidOcrProvider
+
+        try:
+            device = connect_adb()
+        except AdbError as exc:
+            return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
+        task = SeramStarCoinTask(ocr=RapidOcrProvider())
+        recorder = ReplayRecorder(
+            directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
+            enabled=bool(config.REPLAY_RECORD_ENABLED),
+        )
+        result = run_live(
+            task,
+            AdbFrameSource(device).grab,
+            AdbClicker(device),
+            should_stop=should_stop,
+            replay_recorder=recorder,
+            timeout_sec=1800,
+        )
+        if result.status == "done":
+            shutil.rmtree(recorder.directory, ignore_errors=True)
+        if result.status == "paused":
+            return StepOutcome(status="paused", message=result.message)
+        if result.status == "done":
+            return StepOutcome(status="done", message=result.message)
+        return StepOutcome(status="failed", message=result.message)
+
     def run_sweep(
         self,
         allowed_ids: frozenset[str],
@@ -1283,7 +1541,12 @@ class LiveTaskExecutor(TaskExecutor):
         # OCR 只用来核对委托板上的卡片标题（read_text），普通帧不做整屏 OCR。
         task = DailyCommissionTask(recipe=recipe, ocr=CardTitleOcr())
         task.auto_sweep = True
-        task.sweep = SweepState.start(allowed_ids=allowed_ids)
+        paused = self._paused_sweep
+        if paused is not None and paused.allowed_ids == allowed_ids:
+            # 暂停后继续：沿用原来的扫城进度，不从头扫。
+            task.sweep = paused
+        else:
+            task.sweep = SweepState.start(allowed_ids=allowed_ids)
         task.recipe = task.sweep.travel_recipe()
         recorder = ReplayRecorder(
             directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
@@ -1314,6 +1577,8 @@ class LiveTaskExecutor(TaskExecutor):
             replay_recorder=recorder,
             timeout_sec=3600,
         )
+        # 暂停就留着进度和回放，继续时接上；其它情况清掉。
+        self._paused_sweep = task.sweep if result.status == "paused" else None
         # 有委托失败跳过就别删回放：留着截图排查失败原因。
         if result.status == "done" and not task.sweep.failed_ids:
             shutil.rmtree(recorder.directory, ignore_errors=True)
@@ -1389,6 +1654,58 @@ class LiveTaskExecutor(TaskExecutor):
         if result.status == "done":
             return StepOutcome(status="done", message=result.message)
         return StepOutcome(status="failed", message=result.message)
+
+    def run_explore_team(
+        self,
+        teams: dict[str, str],
+        should_stop: Callable[[], bool],
+    ) -> StepOutcome:
+        from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
+        from src.live import run_live
+        from src.tasks.explore_team import ExploreTeamTask
+        from src.vision.rapid_ocr import RapidOcrProvider
+
+        try:
+            device = connect_adb()
+        except AdbError as exc:
+            return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
+        task = ExploreTeamTask(teams, ocr=RapidOcrProvider())
+        recorder = ReplayRecorder(
+            directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
+            enabled=bool(config.REPLAY_RECORD_ENABLED),
+        )
+        result = run_live(
+            task,
+            AdbFrameSource(device).grab,
+            AdbClicker(device),
+            should_stop=should_stop,
+            replay_recorder=recorder,
+            timeout_sec=1800,
+        )
+        failed_ids = tuple(t for t in ("A", "B", "C") if t in task.failed_reasons)
+        failed_reasons = dict(task.failed_reasons)
+        if result.status == "done":
+            shutil.rmtree(recorder.directory, ignore_errors=True)
+        if result.status == "paused":
+            return StepOutcome(
+                status="paused",
+                message=result.message,
+                failed_ids=failed_ids,
+                failed_reasons=failed_reasons,
+            )
+        if result.status == "done":
+            return StepOutcome(
+                status="done",
+                message=result.message,
+                failed_ids=failed_ids,
+                failed_reasons=failed_reasons,
+            )
+        return StepOutcome(
+            status="failed",
+            message=result.message,
+            failed_ids=failed_ids,
+            failed_reasons=failed_reasons,
+        )
 
     def run_sweep_2_11_3(self, count: int, should_stop: Callable[[], bool]) -> StepOutcome:
         from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb

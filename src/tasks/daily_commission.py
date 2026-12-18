@@ -165,7 +165,7 @@ class DailyCommissionTask(TaskBase):
         kind = self.recipe.kind
         if kind is CommissionKind.TURN_IN:
             return True
-        if kind is CommissionKind.MULTI_BATTLE:
+        if kind in {CommissionKind.BATTLE, CommissionKind.MULTI_BATTLE}:
             return self.fights_done >= self.recipe.fights_required
         return False
 
@@ -1395,6 +1395,8 @@ class DailyCommissionTask(TaskBase):
         if check or scroll:
             if self.talked_to_own_npc:
                 return _finish_without_claim(self, clf)
+        if self.fights_done >= self.recipe.fights_required:
+            return _finish_without_claim(self, clf)
 
         # 本委托：先与小孩对话，不要先点「进入」。
         if npc:
@@ -1565,6 +1567,9 @@ class DailyCommissionTask(TaskBase):
         )
 
     def _plan_victory(self, image_bgr: np.ndarray, clf: Classification) -> StepResult:
+        if not self.victory_counted:
+            self.fights_done += 1
+            self.victory_counted = True
         if self.phase is not Phase.CLAIM:
             self.phase = Phase.IN_BATTLE
         self.battle_started_at = None

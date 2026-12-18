@@ -6845,6 +6845,34 @@
       "notes": "购买列表第一行的「赛拉姆之星硬币×5」文字，不带价格和可购数量。",
       "width": 373,
       "height": 45
+    },
+    {
+      "id": "explore_team_claim",
+      "file": "explore_team_claim.png",
+      "source": "ai-handoff/done/explore-claim-shots/01-before-claim.png",
+      "crop": [
+        386,
+        972,
+        706,
+        1034
+      ],
+      "roi": [
+        0.3,
+        0.47,
+        0.7,
+        0.57
+      ],
+      "scene": null,
+      "role": "status",
+      "label": "点击领取奖励",
+      "click_target": false,
+      "threshold": 0.9,
+      "scales": [
+        1.0
+      ],
+      "notes": "探索完毕待领奖时画面中部的「· 点击领取奖励 ·」整行文字（含两侧圆点和描边），只在线性中央 roi 内识别；不是按钮点击模板，点击用固定坐标 (540, 990)。",
+      "width": 320,
+      "height": 62
     }
   ],
   "notes": "旧模板多从 tests/fixtures/screens 的局部裁切图取得；类型1全程在 tests/fixtures/walkthrough；类型2交物品在 tests/fixtures/turn_in；类型3多场战斗在 tests/fixtures/multi_battle。带 scales 的全分辨率模板只扫列出的尺度。喳喳布林入侵按屏幕原文。任何模板都不用于点击「扫荡」。"

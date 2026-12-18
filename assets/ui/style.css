@@ -897,3 +897,56 @@ nav { display: flex; flex-direction: column; gap: 7px; }
   font: inherit;
   font-size: 13.5px;
 }
+
+/* 探索队：通用 / 自选模式切换 */
+.explore-mode-switch {
+  display: inline-flex;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 3px;
+  background: rgba(255, 253, 245, 0.86);
+  border: 1.5px solid var(--outline-soft);
+  border-radius: 10px;
+}
+.explore-mode-btn {
+  padding: 4px 12px;
+  border: 1.5px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--wood-dark);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.explore-mode-btn.active {
+  background: #fffdf5;
+  border-color: var(--outline);
+  font-weight: 700;
+}
+.explore-mode-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 探索队：自选模式重复轮数 */
+.explore-rounds-row {
+  margin-top: 10px;
+}
+.explore-rounds-input {
+  width: 64px;
+  padding: 4px 8px;
+  border: 1.5px solid var(--outline);
+  border-radius: 8px;
+  background: #fffdf5;
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  text-align: center;
+}
+.explore-rounds-input:disabled {
+  opacity: 0.6;
+}
+.explore-rounds-unit {
+  color: var(--wood-dark);
+  font-size: 13.5px;
+}

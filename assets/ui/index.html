@@ -195,10 +195,20 @@
         </div>
         <section class="shop" id="explore-card">
           <div class="banned-head">
-            <h2>通用探索队</h2>
+            <h2 id="explore-card-title">通用探索队</h2>
+          </div>
+          <div class="explore-mode-switch" id="explore-mode-switch">
+            <button class="explore-mode-btn active" type="button" data-mode="general">通用探索队</button>
+            <button class="explore-mode-btn" type="button" data-mode="custom">自选探索队</button>
           </div>
           <div class="explore-rows" id="explore-rows"></div>
-          <div class="game-line">请按小队A、B、C的顺序从左往右选地图：破败仓库、断崖幽谷、神秘森林、幽影雨林、无垠沙漠、禁军岗哨。选反了，后面那一队会找不到地图，记为失败。</div>
+          <div class="explore-row explore-rounds-row" id="explore-custom-rounds" hidden>
+            <span class="explore-team">重复轮数</span>
+            <input class="explore-rounds-input" id="explore-custom-rounds-input" type="number" min="1" step="1" value="1" />
+            <span class="explore-rounds-unit">轮</span>
+          </div>
+          <div class="game-line" id="explore-general-hint">请按小队A、B、C的顺序从左往右选地图：破败仓库、断崖幽谷、神秘森林、幽影雨林、无垠沙漠、禁军岗哨。选反了，后面那一队会找不到地图，记为失败。</div>
+          <div class="game-line" id="explore-custom-hint" hidden>请先手动进入活动探索队页面再点「开始探索队」。支持设置重复轮数：每轮全部派出后，程序按所选档位最长时长（6 小时或 9 小时）挂计时器等待，到点自动唤醒领奖并重派；等待期间请保持软件开启，随时可点「停止」取消；中途掉线或派不出会自动停止；全部跑完后留在当前页。</div>
         </section>
       </section>
 

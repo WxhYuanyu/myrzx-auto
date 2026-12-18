@@ -35,6 +35,15 @@ class UiApi:
     def set_explore_team(self, team: str, map_name: str) -> dict:
         return self.session.set_explore_team(str(team), str(map_name))
 
+    def set_explore_mode(self, mode: str) -> dict:
+        return self.session.set_explore_mode(str(mode))
+
+    def set_explore_custom_team(self, team: str, option: str) -> dict:
+        return self.session.set_explore_custom_team(str(team), str(option))
+
+    def set_explore_custom_rounds(self, rounds: int) -> dict:
+        return self.session.set_explore_custom_rounds(rounds)
+
     def start_explore_team(self) -> dict:
         # 探索队页自己的开关：只派三支小队，不扫城、不领奖。
         self.session.start_explore_team(background=True)

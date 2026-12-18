@@ -200,13 +200,51 @@
       const span = explorePill.querySelector(".label");
       if (span) span.textContent = label;
     }
-    // 500ms 轮询会重画：下拉框正展开时先不重画，否则会把展开项收掉。
+    const mode = explore.mode === "custom" ? "custom" : "general";
+    document.querySelectorAll(".explore-mode-btn").forEach((btn) => {
+      const active = btn.getAttribute("data-mode") === mode;
+      btn.classList.toggle("active", active);
+      btn.disabled = exploreRunning;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    });
+    const title = qs("#explore-card-title");
+    if (title) title.textContent = mode === "custom" ? "自选探索队" : "通用探索队";
+    const generalHint = qs("#explore-general-hint");
+    if (generalHint) generalHint.hidden = mode === "custom";
+    const customHint = qs("#explore-custom-hint");
+    if (customHint) customHint.hidden = mode !== "custom";
+    const roundsRow = qs("#explore-custom-rounds");
+    const roundsInput = qs("#explore-custom-rounds-input");
+    if (roundsRow) roundsRow.hidden = mode !== "custom";
+    // 500ms 轮询会重画：下拉框正展开或轮数框正在输入时先不重画，别覆盖用户输入。
     const active = document.activeElement;
-    if (active && active.id && active.id.indexOf("explore-team-select-") === 0) {
+    if (
+      active &&
+      active.id &&
+      (active.id.indexOf("explore-team-select-") === 0 ||
+        active.id === "explore-custom-rounds-input")
+    ) {
       return;
     }
-    const options = explore.options || [];
-    const teams = explore.teams || {};
+    const customRounds = Number(explore.custom_rounds);
+    const rounds = Number.isFinite(customRounds) && customRounds >= 1 ? customRounds : 1;
+    if (roundsInput) {
+      roundsInput.value = String(rounds);
+      roundsInput.disabled = exploreRunning;
+      roundsInput.onchange = async () => {
+        const next = parseInt(roundsInput.value, 10);
+        if (!Number.isFinite(next) || next < 1) {
+          roundsInput.value = String(rounds);
+          return;
+        }
+        const data = await call("set_explore_custom_rounds", next);
+        if (data) render(data);
+        else roundsInput.value = String(rounds);
+      };
+    }
+    const options = (mode === "custom" ? explore.custom_options : explore.options) || [];
+    const teams = (mode === "custom" ? explore.custom_teams : explore.teams) || {};
+    const setter = mode === "custom" ? "set_explore_custom_team" : "set_explore_team";
     box.innerHTML = EXPLORE_TEAM_NAMES.map((name) => {
       const current = teams[name] || "不派";
       const opts = options
@@ -224,7 +262,7 @@
       const select = qs("#explore-team-select-" + name);
       if (!select) return;
       select.addEventListener("change", async () => {
-        const next = await call("set_explore_team", name, select.value);
+        const next = await call(setter, name, select.value);
         if (next) render(next);
         else refresh();
       });
@@ -677,6 +715,16 @@
       const next = await call("pause");
       if (next) render(next);
     });
+    const exploreModeSwitch = qs("#explore-mode-switch");
+    if (exploreModeSwitch) {
+      exploreModeSwitch.addEventListener("click", async (ev) => {
+        const btn = ev.target.closest(".explore-mode-btn");
+        if (!btn || btn.disabled) return;
+        const next = await call("set_explore_mode", btn.getAttribute("data-mode"));
+        if (next) render(next);
+        else refresh();
+      });
+    }
     document.body.addEventListener("click", (ev) => {
       const btn = ev.target.closest(".check");
       if (!btn) return;

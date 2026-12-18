@@ -48,8 +48,12 @@ from src.ui import today_status
 from src.ui.preferences import (
     CHALLENGE_CITIES,
     DEFAULT_CHALLENGE_CITY,
+    DEFAULT_EXPLORE_CUSTOM_ROUNDS,
+    DEFAULT_EXPLORE_MODE,
     DEFAULT_EXPLORE_TEAM,
     DEFAULT_SWEEP_2_11_3_COUNT,
+    EXPLORE_CUSTOM_OPTIONS,
+    EXPLORE_MODES,
     EXPLORE_TEAM_NAMES,
     EXPLORE_TEAM_OPTIONS,
     load_preferences,
@@ -275,6 +279,7 @@ class TaskExecutor:
         self,
         teams: dict[str, str],
         should_stop: Callable[[], bool],
+        custom: bool = False,
     ) -> StepOutcome:
         raise NotImplementedError
 
@@ -308,6 +313,14 @@ class UiSession:
         self.explore_teams = dict(
             prefs.get("explore_teams")
             or {name: DEFAULT_EXPLORE_TEAM for name in EXPLORE_TEAM_NAMES}
+        )
+        self.explore_mode = str(prefs.get("explore_mode", DEFAULT_EXPLORE_MODE))
+        self.explore_custom_teams = dict(
+            prefs.get("explore_custom_teams")
+            or {name: EXPLORE_CUSTOM_OPTIONS[0] for name in EXPLORE_TEAM_NAMES}
+        )
+        self.explore_custom_rounds = int(
+            prefs.get("explore_custom_rounds", DEFAULT_EXPLORE_CUSTOM_ROUNDS)
         )
         self.run_status = RunStatus.IDLE
         self.task_status: dict[str, TaskStatus] = {
@@ -361,6 +374,9 @@ class UiSession:
             sweep_2_11_3_count=self.sweep_2_11_3_count,
             challenge_city=self.challenge_city,
             explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
         )
 
     def set_sweep_2_11_3_count(self, count: int) -> dict:
@@ -378,6 +394,9 @@ class UiSession:
             sweep_2_11_3_count=value,
             challenge_city=self.challenge_city,
             explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
         )
         return self.snapshot()
 
@@ -393,6 +412,9 @@ class UiSession:
             sweep_2_11_3_count=self.sweep_2_11_3_count,
             challenge_city=name,
             explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
         )
         return self.snapshot()
 
@@ -411,6 +433,69 @@ class UiSession:
             sweep_2_11_3_count=self.sweep_2_11_3_count,
             challenge_city=self.challenge_city,
             explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
+        )
+        return self.snapshot()
+
+    def set_explore_mode(self, mode: str) -> dict:
+        """切换探索队模式（通用 / 自选），并落盘。"""
+        value = str(mode or "").strip()
+        if value not in EXPLORE_MODES:
+            return self.snapshot()
+        self.explore_mode = value
+        save_preferences(
+            self.checked_ids(),
+            path=self._preferences_path,
+            sweep_2_11_3_count=self.sweep_2_11_3_count,
+            challenge_city=self.challenge_city,
+            explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
+        )
+        return self.snapshot()
+
+    def set_explore_custom_team(self, team: str, option: str) -> dict:
+        """设置自选模式某一队派哪个消耗档位，并落盘。"""
+        name = str(team or "").strip().upper()
+        if name not in EXPLORE_TEAM_NAMES:
+            return self.snapshot()
+        target = str(option or "").strip()
+        if target not in EXPLORE_CUSTOM_OPTIONS:
+            return self.snapshot()
+        self.explore_custom_teams[name] = target
+        save_preferences(
+            self.checked_ids(),
+            path=self._preferences_path,
+            sweep_2_11_3_count=self.sweep_2_11_3_count,
+            challenge_city=self.challenge_city,
+            explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
+        )
+        return self.snapshot()
+
+    def set_explore_custom_rounds(self, rounds: int) -> dict:
+        """设置自选探索队重复轮数（>= 1），并落盘。"""
+        try:
+            value = int(rounds)
+        except (TypeError, ValueError):
+            return self.snapshot()
+        if value < 1:
+            return self.snapshot()
+        self.explore_custom_rounds = value
+        save_preferences(
+            self.checked_ids(),
+            path=self._preferences_path,
+            sweep_2_11_3_count=self.sweep_2_11_3_count,
+            challenge_city=self.challenge_city,
+            explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
         )
         return self.snapshot()
 
@@ -429,6 +514,9 @@ class UiSession:
             sweep_2_11_3_count=self.sweep_2_11_3_count,
             challenge_city=self.challenge_city,
             explore_teams=self.explore_teams,
+            explore_mode=self.explore_mode,
+            explore_custom_teams=self.explore_custom_teams,
+            explore_custom_rounds=self.explore_custom_rounds,
         )
 
     def checked_ids(self) -> list[str]:
@@ -577,6 +665,13 @@ class UiSession:
 
     def should_stop(self) -> bool:
         return self._stop.is_set()
+
+    def _explore_wait_seconds(self, teams: dict[str, str]) -> int:
+        durations = {
+            "60 / 6小时": 6 * 3600,
+            "90 / 9小时": 9 * 3600,
+        }
+        return max((durations.get(name, 0) for name in teams.values()), default=0)
 
     def pause(self) -> None:
         """立即请求暂停。正在跑的 live 循环会在下一步或等待间隙停下。"""
@@ -790,7 +885,16 @@ class UiSession:
             return
         if self.run_status is RunStatus.RUNNING:
             return
-        if all(name == DEFAULT_EXPLORE_TEAM for name in self.explore_teams.values()):
+        if self.explore_mode == "custom":
+            all_none = all(
+                name == EXPLORE_CUSTOM_OPTIONS[0]
+                for name in self.explore_custom_teams.values()
+            )
+        else:
+            all_none = all(
+                name == DEFAULT_EXPLORE_TEAM for name in self.explore_teams.values()
+            )
+        if all_none:
             self.add_log("探索队", "待机", "三队都选了「不派」，这次不跑。")
             return
         status = self.refresh_game_status()
@@ -817,18 +921,39 @@ class UiSession:
         """线程目标：只跑探索队（三支小队各派一张图）。"""
         try:
             self.add_log("探索队", "正在执行", "开始执行。")
-            teams = dict(self.explore_teams)
-            outcome = self._require_executor().run_explore_team(teams, self._stop.is_set)
-            for team in outcome.failed_ids:
-                self.add_log(
-                    "探索队", "失败", f"小队{team}：没派成。{outcome.failed_reasons.get(team, '')}"
+            custom = self.explore_mode == "custom"
+            teams = dict(self.explore_custom_teams if custom else self.explore_teams)
+            rounds = self.explore_custom_rounds if custom else 1
+            for i in range(1, rounds + 1):
+                if self._stop.is_set():
+                    break
+                if rounds > 1:
+                    self.add_log("探索队", "正在执行", f"第 {i}/{rounds} 轮开始执行。")
+                outcome = self._require_executor().run_explore_team(
+                    teams, self._stop.is_set, custom=custom
                 )
-            if outcome.status == "done":
-                self.add_log("探索队", "已完成", outcome.message or "三支小队都派好了。")
-            elif outcome.status == "paused":
-                self.add_log("探索队", "已暂停", outcome.message or "已暂停。")
-            else:
-                self.add_log("探索队", "失败", outcome.message or "探索队没派成。")
+                for team in outcome.failed_ids:
+                    self.add_log(
+                        "探索队",
+                        "失败",
+                        f"小队{team}：没派成。{outcome.failed_reasons.get(team, '')}",
+                    )
+                if outcome.status == "done":
+                    self.add_log("探索队", "已完成", outcome.message or "三支小队都派好了。")
+                elif outcome.status == "paused":
+                    self.add_log("探索队", "已暂停", outcome.message or "已暂停。")
+                else:
+                    self.add_log("探索队", "失败", outcome.message or "探索队没派成。")
+                if outcome.status != "done":
+                    break
+                if i < rounds:
+                    wait_seconds = self._explore_wait_seconds(teams)
+                    self.add_log(
+                        "探索队",
+                        "等待",
+                        f"等待 {wait_seconds} 秒（{wait_seconds // 3600} 小时）后开始下一轮。",
+                    )
+                    self._stop.wait(wait_seconds)
         except Exception as exc:  # noqa: BLE001 - 窗口线程里不能把异常吞没成崩溃
             self._error = str(exc)
             self.add_log("系统", "失败", f"运行出错：{exc}")
@@ -1404,8 +1529,12 @@ class UiSession:
             "sweep_2_11_3_count": self.sweep_2_11_3_count,
             "challenge_city": self.challenge_city,
             "explore": {
+                "mode": self.explore_mode,
                 "teams": dict(self.explore_teams),
                 "options": list(EXPLORE_TEAM_OPTIONS),
+                "custom_teams": dict(self.explore_custom_teams),
+                "custom_options": list(EXPLORE_CUSTOM_OPTIONS),
+                "custom_rounds": self.explore_custom_rounds,
             },
             "challenge_cities": list(CHALLENGE_CITIES),
             "groups": groups,
@@ -1671,6 +1800,7 @@ class LiveTaskExecutor(TaskExecutor):
         self,
         teams: dict[str, str],
         should_stop: Callable[[], bool],
+        custom: bool = False,
     ) -> StepOutcome:
         from src.adb_io import AdbClicker, AdbError, AdbFrameSource, connect_adb
         from src.live import run_live
@@ -1681,7 +1811,7 @@ class LiveTaskExecutor(TaskExecutor):
             device = connect_adb()
         except AdbError as exc:
             return StepOutcome(status="failed", message=f"未能连接模拟器 ADB: {exc}")
-        task = ExploreTeamTask(teams, ocr=RapidOcrProvider())
+        task = ExploreTeamTask(teams, ocr=RapidOcrProvider(), custom=custom)
         recorder = ReplayRecorder(
             directory=Path(config.REPLAY_DIR) / datetime.now().strftime("%Y%m%d-%H%M%S-%f"),
             enabled=bool(config.REPLAY_RECORD_ENABLED),

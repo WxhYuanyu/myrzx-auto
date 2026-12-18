@@ -2,8 +2,10 @@
 
 只做「派出去」这一件事：
   - 收尾点右上返回箭头回地区图；
-  - 不处理队伍正在探索中、探索完未领取、面包不足；
+  - 不处理队伍正在探索中、面包不足；
   - 不点「扫荡」「兑换」「战阵」「购买」。
+自选模式（custom=True）另外处理「探索完毕」领奖：点「· 点击领取奖励 ·」→ 关「获得物品」弹窗
+→ 等画面自动回到配置页再继续选卡；派完留在探索队页。
 画面刚切换时有一次缩放，每发一次点击/划动都先等画面稳定（签名两帧相同）再认模板。
 """
 
@@ -44,6 +46,8 @@ STAGE_NAMES = {
     "tab": "页签",
     "card": "卡片",
     "leader": "队长",
+    "claim_loot": "领奖弹窗",
+    "claim_done": "领奖收尾",
     "list_leader": "队长列表",
     "member1": "队员1",
     "list_member1": "队员1列表",
@@ -52,8 +56,18 @@ STAGE_NAMES = {
     "go": "出发",
     "confirm_go": "确认出发",
 }
+CUSTOM_COST_TARGETS = {
+    "60 / 6小时": ("60", "6小时"),
+    "90 / 9小时": ("90", "9小时"),
+}
 
 # 1080×1920 上的固定点
+CLAIM_TAP = (540, 990)               # 探索完毕：点「· 点击领取奖励 ·」文字中间
+TAB_TAPS = {                         # 自选模式三个小队页签的固定点击点
+    "A": (190, 482),
+    "B": (540, 482),
+    "C": (890, 482),
+}
 MONSTER_TAP = (218, 700)             # 魔物列表第一只
 SWIPE_FROM = (900, 1245)
 SWIPE_TO = (200, 1245)
@@ -79,8 +93,11 @@ class ExploreTeamTask(DailyCommissionTask):
 
     name = "explore_team"
 
-    def __init__(self, teams: dict[str, str], ocr=None, specs=None) -> None:
+    def __init__(
+        self, teams: dict[str, str], ocr=None, specs=None, custom: bool = False
+    ) -> None:
         super().__init__(specs=specs, ocr=ocr, recipe=None)
+        self.custom = bool(custom)
         self.recipe = SimpleNamespace(
             name="探索队",
             location=LILITOS,
@@ -104,6 +121,8 @@ class ExploreTeamTask(DailyCommissionTask):
         self._entering_page = False               # 已点「探索队」按钮，等页面切出来
         self._confirm_go_seen = 0                 # 点「出发」后看了几次画面
         self._skip_gate = False                   # 刚认到「正在探索」后的下一步不等画面稳定
+        self._custom_swipe_sig = None             # 自选模式划动前的画面签名
+        self._claim_wait_seen = 0                 # 点领奖后等「获得物品」弹窗的帧计数
         self._scene_specs_to_region = tuple(
             spec for spec in self.specs if spec.id in TO_REGION_SCENE_IDS
         )
@@ -137,6 +156,13 @@ class ExploreTeamTask(DailyCommissionTask):
             self.team_stage = "tab"
             self._sig = None
             return self._plan_team(image, clf)
+        if self.custom:
+            self.step = "halted"
+            return self._halt(
+                clf,
+                self._lbl("进探索队页", "停止"),
+                "自选探索队需要先手动进入活动探索队页，再点开始。",
+            )
         if self._entering_page:
             # 点过「探索队」了：等画面稳定，稳定后还认不到探索队页就停，不反复点按钮。
             gate = self._gate(image, clf, "进探索队页")
@@ -232,8 +258,20 @@ class ExploreTeamTask(DailyCommissionTask):
     def _next_team(self) -> None:
         self.team_index += 1
         self.team_stage = "tab"
+        self._custom_swipe_sig = None
 
     def _stage_tab(self, image, clf, team, map_name, ctx) -> StepResult:
+        if self.custom:
+            # 探索完毕或选中高亮的页签认不到 tab 模板，自选模式直接点固定页签坐标。
+            result = self._tap_point(
+                clf,
+                TAB_TAPS[team],
+                ctx,
+                f"小队{team}页签",
+                f"点小队{team}页签，先切到这一队；不点别的队。",
+            )
+            self.team_stage = "card"
+            return result
         tab = self._require(image, TAB_TEMPLATES[team])
         if tab is None:
             return self._fail(clf, ctx, team, f"没认到小队{team}页签")
@@ -242,6 +280,52 @@ class ExploreTeamTask(DailyCommissionTask):
         return result
 
     def _stage_card(self, image, clf, team, map_name, ctx) -> StepResult:
+        if self.custom:
+            if self._require(image, "explore_team_claim") is not None:
+                self._claim_wait_seen = 0
+                self.team_stage = "claim_loot"
+                return self._tap_point(
+                    clf,
+                    CLAIM_TAP,
+                    ctx,
+                    "领取奖励",
+                    "点画面中部「· 点击领取奖励 ·」领奖；不点「扫荡」「兑换」「战阵」「购买」，也不点右上返回。",
+                )
+            cost_text, hour_text = CUSTOM_COST_TARGETS[map_name]
+            strip = image[1355:1420, :]
+            costs = self.ocr.find_text(strip, cost_text)
+            hours = self.ocr.find_text(strip, hour_text)
+            pairs = [
+                (cost, hour)
+                for cost in costs
+                for hour in hours
+                if 0 < hour.box.x - cost.box.x < 260
+            ]
+            if not pairs:
+                current = navigation._map_signature(image)
+                previous = self._custom_swipe_sig
+                if (
+                    previous is not None
+                    and current is not None
+                    and not navigation._map_moved(previous, current)
+                ):
+                    reason = f"找不到地图卡片『{map_name}』"
+                    self.failed_reasons[team] = reason
+                    self._next_team()
+                    return self._plan_team(image, clf)
+                self._custom_swipe_sig = current
+                return self._swipe(clf, ctx, "卡片往左划一屏继续找；只往左划，不往回划。")
+            cost, hour = min(pairs, key=lambda pair: pair[0].box.x)
+            x = (cost.box.x + hour.box.x + hour.box.w) // 2
+            self._custom_swipe_sig = None
+            self.team_stage = "leader"
+            return self._tap_point(
+                clf,
+                (x, 1280),
+                ctx,
+                "地图卡片",
+                f"点地图卡片「{map_name}」中上部；不点别的地图，也不点「出发」。",
+            )
         card = self._require(image, MAP_TEMPLATES[map_name])
         if card is not None:
             result = self._tap(
@@ -257,9 +341,48 @@ class ExploreTeamTask(DailyCommissionTask):
             return self._plan_team(image, clf)
         return self._swipe(clf, ctx, "卡片往左划一屏继续找；只往左划，不往回划。")
 
+    def _stage_claim_loot(self, image, clf, team, map_name, ctx) -> StepResult:
+        if self._require(image, "loot_title") is not None:
+            self.team_stage = "claim_done"
+            return verbs.dismiss_loot(
+                self,
+                image,
+                clf,
+                finishes_quest=False,
+                message="关掉领奖的「获得物品」弹窗，点「触摸继续」；不要点别的按钮。",
+            )
+        self._claim_wait_seen += 1
+        if self._claim_wait_seen >= 3:
+            return self._fail(clf, ctx, team, "点「点击领取奖励」后没认到获得物品弹窗")
+        return self._wait(
+            clf,
+            self._lbl(ctx, "等获得物品"),
+            "点了「点击领取奖励」还没认到「获得物品」弹窗，等下一帧。",
+        )
+
+    def _stage_claim_done(self, image, clf, team, map_name, ctx) -> StepResult:
+        if (
+            self._require(image, "explore_team_claim") is not None
+            or self._require(image, "explore_team_go") is None
+        ):
+            return self._wait(
+                clf,
+                self._lbl(ctx, "等回到配置页"),
+                "领奖弹窗已关，等画面自动回到该小队待配置页（出现「出发」）。",
+            )
+        self.team_stage = "card"
+        return self._stage_card(image, clf, team, map_name, ctx)
+
     def _stage_leader(self, image, clf, team, map_name, ctx) -> StepResult:
         slot = self._require(image, "explore_team_leader_slot")
         if slot is None:
+            if (
+                self.custom
+                and not self._find_all(image, "explore_team_member_slot")
+                and self._require(image, "explore_team_go") is not None
+            ):
+                self.team_stage = "go"
+                return self._stage_go(image, clf, team, map_name, ctx)
             return self._fail(clf, ctx, team, "没认到队长空位")
         result = self._tap(clf, slot, ctx, "点中间队长空位，弹出魔物列表选队长。")
         self.team_stage = "list_leader"
@@ -338,6 +461,9 @@ class ExploreTeamTask(DailyCommissionTask):
 
     # ---------- 收尾 ----------
     def _plan_finish(self, image: np.ndarray, clf: Classification) -> StepResult:
+        if self.custom:
+            names = "、".join(f"小队{name}" for name in self.sent) or "没有队伍"
+            return self._done(clf, f"{names}已派出，留在探索队页，自选探索队结束。")
         if self._skip_gate:
             self._skip_gate = False
         else:

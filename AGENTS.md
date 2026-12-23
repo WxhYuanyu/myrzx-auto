@@ -11,7 +11,7 @@
 ### 运行环境
 - Windows 10/11 64 位，Python 3.11+，MuMu 12。
 - 游戏分辨率必须是竖屏 1080×1920，所有模板和坐标都按它标定。
-- ADB 默认连 127.0.0.1:16384；会自动找 MuMu 12 的 adb.exe，找不到可在 data\adb_path.txt 写完整路径。配置在 src/config.py。
+- ADB 默认连 127.0.0.1:16384；常见端口都不在线时会自动扫描本机监听端口逐个 adb connect（端口不用用户填）。adb.exe 会自动找 MuMu、雷电、夜神、蓝叠、逍遥，找不到可在 data\adb_path.txt 写完整路径。配置在 src/config.py。
 
 ### 安装与启动（源码）
     python -m venv .venv

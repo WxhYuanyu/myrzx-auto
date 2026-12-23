@@ -28,7 +28,10 @@ class GameStatus:
         }
 
 
-OFFLINE_HINT = "请先打开 MuMu 并进入游戏，再点一键开始。"
+OFFLINE_HINT = "请先打开模拟器（MuMu 等）并进入游戏，再点一键开始。"
+# 界面探测时的扫描上限：端口数少一点、单端口超时短一点，别把窗口卡住。
+PROBE_SCAN_MAX_PORTS = 12
+PROBE_SCAN_TIMEOUT = 1.0
 
 
 def probe_emulator_online(
@@ -37,11 +40,14 @@ def probe_emulator_online(
     list_devices: Callable[[str], dict[str, str]] | None = None,
     try_connect: Callable[[str, str], None] | None = None,
     preferred_serial: str | None = None,
+    scan_devices: Callable[[str], dict[str, str]] | None = None,
 ) -> GameStatus:
-    """检查 MuMu ADB 是否在线。
+    """检查模拟器 ADB 是否在线。
 
     find_adb / list_devices / try_connect 可注入。
     try_connect(adb_path, serial) 在首选端口还不是 device 时可选尝试连接。
+    scan_devices(adb_path) 可选：常见端口都不在线时自动扫描本机端口；
+    不传就不扫描（单测注入假 adb 时不会去碰真机）。
     """
     preferred = preferred_serial or config.ADB_SERIAL
     find = find_adb
@@ -114,12 +120,44 @@ def probe_emulator_online(
                 serial=serial,
             )
 
+    # 常见端口都没中：自动扫描本机监听端口，其他模拟器不用用户自己填端口。
+    if scan_devices is not None:
+        try:
+            scanned = scan_devices(adb_path)
+        except Exception:  # noqa: BLE001 - 扫描失败不该顶掉已有的离线结论
+            scanned = {}
+        for serial, state in scanned.items():
+            if state == "device":
+                return GameStatus(
+                    online=True,
+                    label="模拟器在线",
+                    detail=f"已自动连上 {serial}。可以开始跑任务。",
+                    serial=serial,
+                )
+
     listed = "、".join(f"{s}={st}" for s, st in devices.items()) if devices else "无"
     return GameStatus(
         online=False,
         label="模拟器未连接",
         detail=f"当前没有可用的 ADB 设备（{listed}）。{OFFLINE_HINT}",
     )
+
+
+def probe_emulator_auto() -> GameStatus:
+    """真实环境用：常见端口都不在线时自动扫描本机监听端口。
+
+    界面轮询不能卡太久，扫描的端口数和单端口超时都比实机连接收得紧。
+    """
+    from src.adb_io import scan_adb_devices
+
+    def scan(adb_path: str) -> dict[str, str]:
+        return scan_adb_devices(
+            adb_path,
+            max_ports=PROBE_SCAN_MAX_PORTS,
+            connect_timeout=PROBE_SCAN_TIMEOUT,
+        )
+
+    return probe_emulator_online(scan_devices=scan)
 
 
 def online_status_for_tests(

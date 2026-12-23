@@ -101,18 +101,40 @@ def _no_window_flag() -> int:
 
 
 ADB_PATH_HINT = (
-    "找不到 adb。请确认已安装 MuMu 模拟器，"
+    "找不到 adb。请确认已安装模拟器（MuMu、雷电、夜神、蓝叠、逍遥等），"
     "或在程序同级的 data\\adb_path.txt 中填写 adb.exe 的完整路径。"
 )
 # 用户手填路径：程序同级 data/adb_path.txt，第一条非空、非 # 注释行。
 ADB_PATH_FILE = "adb_path.txt"
 
 # MuMu 安装目录里 adb.exe 的几种相对位置（注册表探测与盘符探测共用）。
+# 除了 MuMu 的 nx_main / shell，也覆盖夜神的 bin\nox_adb.exe、蓝叠的 HD-Adb.exe。
 _ADB_RELATIVE_CANDIDATES = (
     Path("nx_main") / "adb.exe",
     Path("shell") / "adb.exe",
+    Path("bin") / "nox_adb.exe",
+    Path("HD-Adb.exe"),
     Path("adb.exe"),
 )
+
+# 注册表里认这些模拟器名：MuMu 之外还有雷电、夜神、蓝叠、逍遥。
+_EMULATOR_KEYWORDS = (
+    "mumu",
+    "ldplayer",
+    "雷电",
+    "nox",
+    "夜神",
+    "bluestacks",
+    "蓝叠",
+    "memu",
+    "逍遥",
+)
+
+
+def _is_emulator_name(display: str) -> bool:
+    """卸载项名字里带任意一个模拟器关键字就算。"""
+    text = str(display).lower()
+    return any(keyword in text for keyword in _EMULATOR_KEYWORDS)
 
 
 def _clean_path_line(text: str) -> str:
@@ -181,7 +203,7 @@ def _adb_from_registry() -> str | None:
                             name = winreg.EnumKey(parent, index)
                             with winreg.OpenKey(parent, name) as entry:
                                 display = _registry_value(entry, "DisplayName", winreg)
-                                if not display or "mumu" not in str(display).lower():
+                                if not display or not _is_emulator_name(display):
                                     continue
                                 for value_name in ("InstallLocation", "DisplayIcon"):
                                     raw = _registry_value(entry, value_name, winreg)
@@ -220,7 +242,7 @@ def _adb_paths_near(raw: str | None) -> list[str]:
 
 
 def _adb_from_drive_scan() -> str | None:
-    """常见盘符 C~Z：MuMu 12 的几种默认安装位置。"""
+    """常见盘符 C~Z：MuMu 12 以及雷电、夜神、蓝叠、逍遥的默认安装位置。"""
     if sys.platform != "win32":
         return None
     patterns = (
@@ -228,6 +250,19 @@ def _adb_from_drive_scan() -> str | None:
         Path("Program Files") / "Netease" / "MuMuPlayer-12.0" / "shell" / "adb.exe",
         Path("Netease") / "MuMu Player 12" / "nx_main" / "adb.exe",
         Path("MuMu Player 12") / "nx_main" / "adb.exe",
+        # 雷电
+        Path("LDPlayer") / "LDPlayer9" / "adb.exe",
+        Path("Program Files") / "LDPlayer" / "LDPlayer9" / "adb.exe",
+        Path("ChangZhi") / "LDPlayer9" / "adb.exe",
+        # 夜神
+        Path("Program Files") / "Nox" / "bin" / "nox_adb.exe",
+        Path("Nox") / "bin" / "nox_adb.exe",
+        # 蓝叠
+        Path("Program Files") / "BlueStacks_nxt" / "HD-Adb.exe",
+        Path("BlueStacks_nxt") / "HD-Adb.exe",
+        # 逍遥
+        Path("Program Files") / "Microvirt" / "MEmu" / "adb.exe",
+        Path("Microvirt") / "MEmu" / "adb.exe",
     )
     for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
         root = Path(f"{letter}:\\")
@@ -301,8 +336,107 @@ def list_adb_devices(adb_path: str) -> dict[str, str]:
     return devices
 
 
+# 常见模拟器的 adb 端口：自动扫描时先试这些，再试本机其它正在监听的端口。
+COMMON_EMULATOR_PORTS = (16384, 5555, 7555, 62001, 21503, 16416, 16448)
+# 一次扫描最多试多少个端口，避免在无关端口上耗太久。
+MAX_SCAN_PORTS = 40
+# 扫描时单个端口的 adb connect 超时（秒）。
+SCAN_CONNECT_TIMEOUT = 1.5
+# 每连几个端口就回头看一眼设备列表，扫到就提前收工。
+SCAN_CHECK_EVERY = 6
+
+
+def _decode_netstat(raw: bytes) -> str:
+    """netstat 在中文 Windows 上是 GBK，不能按 utf-8 硬解。"""
+    for encoding in ("utf-8", "gbk"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _listening_ports() -> list[int]:
+    """本机正在监听的 TCP 端口（netstat -ano）。拿不到就返回空列表。"""
+    if sys.platform != "win32":
+        return []
+    try:
+        completed = subprocess.run(
+            ["netstat", "-ano"],
+            check=False,
+            capture_output=True,      # 拿字节自己解，避免中文系统 GBK 解码炸掉
+            timeout=15.0,
+            creationflags=_no_window_flag(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    text = _decode_netstat(completed.stdout or b"")
+    ports: list[int] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 4 or parts[0].upper() != "TCP":
+            continue
+        if "LISTENING" not in parts[3].upper():
+            continue
+        local = parts[1]
+        if ":" not in local:
+            continue
+        try:
+            port = int(local.rsplit(":", 1)[1])
+        except ValueError:
+            continue
+        if 1024 <= port <= 65535 and port not in ports:
+            ports.append(port)
+    return ports
+
+
+def scan_port_order(listening_ports: list[int] | None = None) -> list[int]:
+    """要试的端口顺序：常见端口在前，本机监听端口在后，去重。"""
+    ports = list(COMMON_EMULATOR_PORTS)
+    listening = _listening_ports() if listening_ports is None else list(listening_ports)
+    for port in listening:
+        if port not in ports:
+            ports.append(port)
+    return ports
+
+
+def _has_online(devices: dict[str, str]) -> bool:
+    return any(state == "device" for state in devices.values())
+
+
+def scan_adb_devices(
+    adb_path: str,
+    *,
+    ports: list[int] | None = None,
+    listening_ports: list[int] | None = None,
+    max_ports: int = MAX_SCAN_PORTS,
+    connect_timeout: float = SCAN_CONNECT_TIMEOUT,
+) -> dict[str, str]:
+    """自动找模拟器：常见端口 + 本机监听端口逐个 adb connect，扫到 device 就停。
+
+    端口不用用户知道：模拟器的 adb 一定在本机开着监听端口，扫出来连上即可。
+    max_ports / connect_timeout 用来给界面轮询留时间上限：扫不到就早点收工。
+    """
+    devices = list_adb_devices(adb_path)
+    if _has_online(devices):
+        return devices
+    order = ports if ports is not None else scan_port_order(listening_ports)
+    tried = 0
+    for port in order[:max_ports]:
+        try:
+            _run_adb(adb_path, ["connect", f"127.0.0.1:{port}"], timeout=connect_timeout)
+        except AdbError:
+            continue
+        tried += 1
+        if tried % SCAN_CHECK_EVERY == 0:
+            devices = list_adb_devices(adb_path)
+            if _has_online(devices):
+                return devices
+    return list_adb_devices(adb_path)
+
+
 def connect_adb(serial: str | None = None) -> AdbDevice:
-    """优先连接 127.0.0.1:16384，不行再试备选端口。"""
+    """优先连接 127.0.0.1:16384，再试备选端口；都不行就自动扫描本机端口。"""
     adb_path = find_adb_path()
     preferred: list[str] = []
     for item in (serial, config.ADB_SERIAL, *config.ADB_SERIAL_FALLBACKS):
@@ -329,8 +463,16 @@ def connect_adb(serial: str | None = None) -> AdbDevice:
             logger.info("改用已在线的 ADB 设备 %s", item)
             return AdbDevice(adb_path, item)
 
+    # 常见端口都没中：自动扫描本机监听端口，其他模拟器的端口不用用户自己填。
+    devices = scan_adb_devices(adb_path)
+    for item, state in devices.items():
+        if state == "device":
+            logger.info("自动扫描到 ADB 设备 %s", item)
+            return AdbDevice(adb_path, item)
+
     raise AdbError(
-        "没有可用的 ADB 设备。请确认 MuMu 已打开，默认端口是 127.0.0.1:16384。"
+        "没有可用的 ADB 设备。请确认模拟器（MuMu 等）已打开并进入游戏；"
+        "程序已自动试过常见端口和本机监听端口。"
         + (f" 当前：{devices}" if devices else "")
     )
 

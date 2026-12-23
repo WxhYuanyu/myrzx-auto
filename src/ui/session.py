@@ -43,7 +43,12 @@ from src.ui.catalog import (
     shop_item,
     weekly_items,
 )
-from src.ui.game_status import OFFLINE_HINT, GameStatus, probe_emulator_online
+from src.ui.game_status import (
+    OFFLINE_HINT,
+    GameStatus,
+    probe_emulator_auto,
+    probe_emulator_online,
+)
 from src.ui import today_status
 from src.ui.preferences import (
     CHALLENGE_CITIES,
@@ -301,7 +306,7 @@ class UiSession:
         self._elapsed_base = 0.0          # 之前各段累计的秒数
         self._run_started_at: float | None = None   # 本段开始的时刻，None 表示没在跑
         self._ever_ran = False            # 跑过至少一次才显示「本次用时」
-        self._status_probe = status_probe or probe_emulator_online
+        self._status_probe = status_probe or probe_emulator_auto
         prefs = load_preferences(preferences_path)
         self.checked: set[str] = set(prefs["checked"])
         self.checked.discard(EGG_HATCH_TASK_ID)
